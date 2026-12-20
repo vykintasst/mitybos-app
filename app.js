@@ -151,45 +151,69 @@
     persistUserData();
   }
 
-  // Optional Supabase Cloud Sync (prices + user_data)
-  async function syncCloudUserData(mode) {
+  // ---------- SUPABASE CLOUD AUTH & SYNC ----------
+  function hasCloudConfig() {
     const cfg = window.APP_CONFIG;
-    if (!cfg || !cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY || !ui.activeUserEmail) return;
+    return Boolean(cfg && cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY);
+  }
+
+  async function cloudFetchUser(emailKey) {
+    if (!hasCloudConfig()) return null;
+    const cfg = window.APP_CONFIG;
+    const res = await fetch(`${cfg.SUPABASE_URL}/rest/v1/user_data?user_key=eq.${encodeURIComponent(emailKey)}&select=payload`, {
+      headers: {
+        apikey: cfg.SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${cfg.SUPABASE_ANON_KEY}`
+      }
+    });
+    if (!res.ok) throw new Error('Cloud fetch failed: ' + res.status);
+    const rows = await res.json();
+    if (!rows.length || !rows[0].payload) return null;
+    const p = rows[0].payload;
+    // Support both new { passwordHash, recoveryHash, data } and legacy plain userData
+    if (p && p.data && p.passwordHash) return p;
+    return { passwordHash: null, recoveryHash: null, data: p };
+  }
+
+  async function cloudSaveUser(emailKey, userRecord) {
+    if (!hasCloudConfig()) return;
+    const cfg = window.APP_CONFIG;
+    await fetch(`${cfg.SUPABASE_URL}/rest/v1/user_data`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${cfg.SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates'
+      },
+      body: JSON.stringify({
+        user_key: emailKey,
+        payload: userRecord,
+        updated_at: new Date().toISOString()
+      })
+    });
+  }
+
+  async function syncCloudUserData(mode) {
+    if (!hasCloudConfig() || !ui.activeUserEmail) return;
     const emailKey = ui.activeUserEmail;
     try {
-      if (mode === 'save') {
-        await fetch(`${cfg.SUPABASE_URL}/rest/v1/user_data`, {
-          method: 'POST',
-          headers: {
-            apikey: cfg.SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${cfg.SUPABASE_ANON_KEY}`,
-            'Content-Type': 'application/json',
-            Prefer: 'resolution=merge-duplicates'
-          },
-          body: JSON.stringify({
-            user_key: emailKey,
-            payload: userData,
-            updated_at: new Date().toISOString()
-          })
-        });
+      const users = getAllUsers();
+      if (mode === 'save' && users[emailKey]) {
+        await cloudSaveUser(emailKey, users[emailKey]);
       } else if (mode === 'load') {
-        const res = await fetch(`${cfg.SUPABASE_URL}/rest/v1/user_data?user_key=eq.${encodeURIComponent(emailKey)}&select=payload`, {
-          headers: {
-            apikey: cfg.SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${cfg.SUPABASE_ANON_KEY}`
-          }
-        });
-        if (res.ok) {
-          const rows = await res.json();
-          if (rows.length && rows[0].payload) {
-            userData = rows[0].payload;
-            const users = getAllUsers();
-            if (users[emailKey]) {
-              users[emailKey].data = userData;
-              saveAllUsers(users);
-            }
-            render();
-          }
+        const remote = await cloudFetchUser(emailKey);
+        if (remote && remote.data) {
+          userData = remote.data;
+          if (!userData.weekPlan) userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, 0);
+          if (!userData.savedDiets) userData.savedDiets = [];
+          users[emailKey] = {
+            passwordHash: remote.passwordHash || (users[emailKey] && users[emailKey].passwordHash) || '',
+            recoveryHash: remote.recoveryHash || (users[emailKey] && users[emailKey].recoveryHash) || '',
+            data: userData
+          };
+          saveAllUsers(users);
+          render();
         }
       }
     } catch (e) {
@@ -1214,7 +1238,7 @@
   }
 
   // ---------- EVENTS ----------
-  document.addEventListener('submit', (e) => {
+  document.addEventListener('submit', async (e) => {
     if (e.target.id !== 'auth-form') return;
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -1223,28 +1247,40 @@
     const name = (fd.get('name') || '').toString().trim();
     const recovery = (fd.get('recovery') || '').toString().trim().toLowerCase();
     const users = getAllUsers();
+    const cloudOn = hasCloudConfig();
 
     if (ui.authMode === 'register') {
-      if (users[email]) {
+      let existing = users[email] || null;
+      if (cloudOn && !existing) {
+        try { existing = await cloudFetchUser(email); } catch {}
+      }
+      if (existing) {
         ui.authError = 'Tokia paskyra jau egzistuoja. Prisijunkite!';
         render();
         return;
       }
-      users[email] = {
+      const newRecord = {
         passwordHash: simpleHash(pass),
         recoveryHash: simpleHash(recovery),
         data: createEmptyUserData(name || email.split('@')[0])
       };
+      users[email] = newRecord;
       saveAllUsers(users);
+      if (cloudOn) {
+        try { await cloudSaveUser(email, newRecord); } catch {}
+      }
       ui.activeUserEmail = email;
       localStorage.setItem(ACTIVE_USER_KEY, email);
       ui.authError = '';
       loadCurrentUser();
-      persistUserData();
-      showToast('Paskyra sukurta!');
+      showToast(cloudOn ? 'Paskyra sukurta ir išsaugota debesyje!' : 'Paskyra sukurta!');
       render();
     } else if (ui.authMode === 'reset') {
-      const target = users[email];
+      let target = null;
+      if (cloudOn) {
+        try { target = await cloudFetchUser(email); } catch {}
+      }
+      if (!target) target = users[email] || null;
       if (!target) {
         ui.authError = 'Paskyra su tokiu el. paštu / vardu nerasta.';
         render();
@@ -1263,22 +1299,35 @@
       }
       target.passwordHash = simpleHash(pass);
       if (!hasRecovery) target.recoveryHash = simpleHash(recovery);
+      users[email] = target;
       saveAllUsers(users);
+      if (cloudOn) {
+        try { await cloudSaveUser(email, target); } catch {}
+      }
       ui.authMode = 'login';
       ui.authError = '';
-      showToast('Slaptažodis sėkmingai pakeistas! Dabar prisijunk.');
+      showToast('Slaptažodis pakeistas! Dabar prisijunk.');
       render();
     } else {
-      if (!users[email] || users[email].passwordHash !== simpleHash(pass)) {
-        ui.authError = 'Neteisingas el. paštas arba slaptažodis.';
+      let target = null;
+      if (cloudOn) {
+        try { target = await cloudFetchUser(email); } catch {}
+      }
+      if (!target) target = users[email] || null;
+
+      if (!target || target.passwordHash !== simpleHash(pass)) {
+        ui.authError = cloudOn
+          ? 'Neteisingas el. paštas arba slaptažodis.'
+          : 'Neteisingas el. paštas arba slaptažodis (arba paskyra sukurta kitame įrenginyje — prijunk Supabase config.js faile).';
         render();
         return;
       }
+      users[email] = target;
+      saveAllUsers(users);
       ui.activeUserEmail = email;
       localStorage.setItem(ACTIVE_USER_KEY, email);
       ui.authError = '';
       loadCurrentUser();
-      syncCloudUserData('load');
       showToast('Sveikas sugrįžęs, ' + userData.name + '!');
       render();
     }
