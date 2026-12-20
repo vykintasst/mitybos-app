@@ -83,6 +83,25 @@
     return Math.max(1, Math.round(total * 2) / 2);
   }
 
+  function getFamilyMembersWithMe(uData) {
+    if (!uData || !uData.family || !uData.family.enabled) return [];
+    const myEmail = (ui.activeUserEmail || '').toLowerCase();
+    const list = [{
+      name: uData.name || 'Tu',
+      isMe: true,
+      portionSize: Number(uData.family.myPortionSize || 1)
+    }];
+    for (const m of (uData.family.members || [])) {
+      if (m.email && m.email.toLowerCase() === myEmail) continue;
+      list.push({
+        name: m.name || 'Narys',
+        isMe: false,
+        portionSize: Number(m.portionSize || 1)
+      });
+    }
+    return list;
+  }
+
   function getRecipeConflictsForFamily(recipe, uData) {
     if (!uData || !uData.family || !uData.family.enabled) return [];
     const conflicts = [];
@@ -812,13 +831,28 @@
   function renderPlanTab() {
     const dayIdx = ui.activeDay;
     const slots = getActiveSlots();
-    const metricsList = slots.map(slot => ({ slot, ...calcPlanSlotMetrics(dayIdx, slot) }));
-    const totalKcal = metricsList.reduce((s, m) => s + m.kcal, 0);
-    const totalProt = metricsList.reduce((s, m) => s + m.protein, 0);
+    const famActive = Boolean(userData.family && userData.family.enabled);
+    const myFamPortion = famActive ? Number(userData.family.myPortionSize || 1) : 1;
+    const metricsList = slots.map(slot => {
+      const m = calcPlanSlotMetrics(dayIdx, slot);
+      const isFamDinner = famActive && slot === 'Vakarienė' && m.portions > 0;
+      const ratio = isFamDinner ? (myFamPortion / m.portions) : 1;
+      return {
+        slot,
+        ...m,
+        isFamDinner,
+        myKcal: Math.round(m.kcal * ratio),
+        myProtein: Math.round(m.protein * ratio),
+        myCarbs: Math.round(m.carbs * ratio),
+        myFat: Math.round(m.fat * ratio)
+      };
+    });
+    const totalKcal = metricsList.reduce((s, m) => s + m.myKcal, 0);
+    const totalProt = metricsList.reduce((s, m) => s + m.myProtein, 0);
     const totalCost = metricsList.reduce((s, m) => s + m.cost, 0);
 
-    const eatenKcal = metricsList.reduce((s, m) => s + (userData.dayLogs[`${dayIdx}_${m.slot}`] === 'ate' ? m.kcal : 0), 0);
-    const eatenProt = metricsList.reduce((s, m) => s + (userData.dayLogs[`${dayIdx}_${m.slot}`] === 'ate' ? m.protein : 0), 0);
+    const eatenKcal = metricsList.reduce((s, m) => s + (userData.dayLogs[`${dayIdx}_${m.slot}`] === 'ate' ? m.myKcal : 0), 0);
+    const eatenProt = metricsList.reduce((s, m) => s + (userData.dayLogs[`${dayIdx}_${m.slot}`] === 'ate' ? m.myProtein : 0), 0);
     const kcalPct = Math.min(100, Math.round((eatenKcal / (totalKcal || 1)) * 100));
 
     return `
@@ -881,7 +915,7 @@
                   </div>
                   <div class="absolute bottom-3 left-3 right-3 text-white">
                     <div class="font-bold text-base leading-snug">${m.recipe.title}</div>
-                    <div class="text-xs text-white/85 mt-0.5">⏱ ${m.recipe.prepTime} min. • ${m.kcal} kcal • B: ${m.protein}g • A: ${m.carbs}g • R: ${m.fat}g</div>
+                    <div class="text-xs text-white/85 mt-0.5">⏱ ${m.recipe.prepTime} min. • ${m.isFamDinner ? `Tau (${myFamPortion}x): ${m.myKcal} kcal • B: ${m.myProtein}g • A: ${m.myCarbs}g • R: ${m.myFat}g` : `${m.kcal} kcal • B: ${m.protein}g • A: ${m.carbs}g • R: ${m.fat}g`}</div>
                   </div>
                 </div>
                 <div class="p-3 grid grid-cols-3 gap-2">
@@ -1311,15 +1345,61 @@
             </button>
           `}
 
-          <div class="grid grid-cols-4 gap-2 text-center mb-5">
-            <div class="bg-white p-2.5 rounded-xl border border-stone-100"><div class="text-xs text-stone-400">Kcal</div><div class="font-extrabold text-sm">${m.kcal}</div></div>
-            <div class="bg-white p-2.5 rounded-xl border border-stone-100"><div class="text-xs text-stone-400">Baltymai</div><div class="font-extrabold text-sm">${m.protein}g</div></div>
-            <div class="bg-white p-2.5 rounded-xl border border-stone-100"><div class="text-xs text-stone-400">Angliav.</div><div class="font-extrabold text-sm">${m.carbs}g</div></div>
-            <div class="bg-white p-2.5 rounded-xl border border-stone-100"><div class="text-xs text-stone-400">Kaina</div><div class="font-extrabold text-sm text-emerald-700">${fmtEur(m.cost)}</div></div>
-          </div>
+          ${isPlan && slot === 'Vakarienė' && userData.family && userData.family.enabled ? (() => {
+            const members = getFamilyMembersWithMe(userData);
+            const entry = userData.weekPlan[ui.activeDay][slot];
+            const onePortion = calcRecipeMetricsByObj(m.recipe, 1, entry.customGrams, entry.swapped);
+            return `
+              <div class="bg-white rounded-2xl p-3.5 border border-stone-100 mb-4">
+                <div class="flex items-center justify-between mb-2.5">
+                  <div class="text-xs font-bold uppercase tracking-wider text-coral">👨‍👩‍👧‍👦 Kiekvienam šeimos nariui</div>
+                  <div class="text-[11px] text-stone-400">Iš viso: ${m.portions} porc.</div>
+                </div>
+                <div class="space-y-2">
+                  ${members.map(mem => {
+                    const sz = mem.portionSize;
+                    const mkcal = Math.round(onePortion.kcal * sz);
+                    const mprot = Math.round(onePortion.protein * sz);
+                    const mcarb = Math.round(onePortion.carbs * sz);
+                    const mfat  = Math.round(onePortion.fat * sz);
+                    const mcost = onePortion.cost * sz;
+                    return `
+                      <div class="p-2.5 rounded-xl bg-bg border ${mem.isMe ? 'border-coral/40' : 'border-stone-200/70'}">
+                        <div class="flex items-center justify-between mb-1">
+                          <div class="text-xs font-bold">${mem.name} ${mem.isMe ? '<span class="text-coral">(Tu)</span>' : ''} <span class="text-stone-400 font-normal">• ${sz}x porc.</span></div>
+                          <div class="text-xs font-extrabold text-emerald-700">${fmtEur(mcost)}</div>
+                        </div>
+                        <div class="grid grid-cols-4 gap-1 text-center text-[11px]">
+                          <div class="bg-white rounded-lg py-1"><span class="text-stone-400 block text-[10px]">Kcal</span><strong>${mkcal}</strong></div>
+                          <div class="bg-white rounded-lg py-1"><span class="text-stone-400 block text-[10px]">Baltymai</span><strong>${mprot}g</strong></div>
+                          <div class="bg-white rounded-lg py-1"><span class="text-stone-400 block text-[10px]">Angliav.</span><strong>${mcarb}g</strong></div>
+                          <div class="bg-white rounded-lg py-1"><span class="text-stone-400 block text-[10px]">Riebalai</span><strong>${mfat}g</strong></div>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+
+              <div class="bg-emerald-50/70 border border-emerald-200/80 rounded-2xl p-3 flex items-center justify-between mb-4">
+                <div>
+                  <div class="text-xs font-bold text-emerald-900">Visoms ${m.portions} porcijoms pagaminti</div>
+                  <div class="text-[11px] text-emerald-700">Bendra maistinė vertė: ${m.kcal} kcal • B: ${m.protein}g</div>
+                </div>
+                <div class="text-base font-extrabold text-emerald-800">${fmtEur(m.cost)}</div>
+              </div>
+            `;
+          })() : `
+            <div class="grid grid-cols-4 gap-2 text-center mb-5">
+              <div class="bg-white p-2.5 rounded-xl border border-stone-100"><div class="text-xs text-stone-400">Kcal</div><div class="font-extrabold text-sm">${m.kcal}</div></div>
+              <div class="bg-white p-2.5 rounded-xl border border-stone-100"><div class="text-xs text-stone-400">Baltymai</div><div class="font-extrabold text-sm">${m.protein}g</div></div>
+              <div class="bg-white p-2.5 rounded-xl border border-stone-100"><div class="text-xs text-stone-400">Angliav.</div><div class="font-extrabold text-sm">${m.carbs}g</div></div>
+              <div class="bg-white p-2.5 rounded-xl border border-stone-100"><div class="text-xs text-stone-400">Kaina</div><div class="font-extrabold text-sm text-emerald-700">${fmtEur(m.cost)}</div></div>
+            </div>
+          `}
 
           <div class="flex justify-between items-center mb-2">
-            <h3 class="font-bold text-sm">Ingredientai</h3>
+            <h3 class="font-bold text-sm">${isPlan && slot === 'Vakarienė' && userData.family && userData.family.enabled ? `Ingredientai visoms ${m.portions} porcijoms` : 'Ingredientai'}</h3>
             ${isPlan ? `<span class="text-[11px] text-stone-400">Paspausk ingredientą, kad keistum</span>` : ''}
           </div>
           <div class="bg-white rounded-2xl p-2 border border-stone-100 divide-y divide-stone-100 mb-5">
