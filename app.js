@@ -66,37 +66,41 @@
     return Array.from(set);
   }
 
-  function getFamilyDinnerPortions(uData) {
+  function getFamilyDinnerPortions(uData, dayIdx = null) {
     if (!uData || !uData.family || !uData.family.enabled) return 1;
     const myEmail = (ui.activeUserEmail || '').toLowerCase();
+    const mySkipped = (dayIdx !== null && isMyDinnerSkipped(dayIdx));
     let total = 0;
     let countedMe = false;
     for (const m of (uData.family.members || [])) {
       if (m.email && m.email.toLowerCase() === myEmail) {
-        total += Number(uData.family.myPortionSize || m.portionSize || 1);
+        total += mySkipped ? 0 : Number(uData.family.myPortionSize || m.portionSize || 1);
         countedMe = true;
       } else {
         total += Number(m.portionSize || 1);
       }
     }
-    if (!countedMe) total += Number(uData.family.myPortionSize || 1);
-    return Math.max(1, Math.round(total * 2) / 2);
+    if (!countedMe) total += mySkipped ? 0 : Number(uData.family.myPortionSize || 1);
+    return Math.max(0.5, Math.round(total * 2) / 2);
   }
 
-  function getFamilyMembersWithMe(uData) {
+  function getFamilyMembersWithMe(uData, dayIdx = null) {
     if (!uData || !uData.family || !uData.family.enabled) return [];
     const myEmail = (ui.activeUserEmail || '').toLowerCase();
+    const mySkipped = (dayIdx !== null && isMyDinnerSkipped(dayIdx));
     const list = [{
       name: uData.name || 'Tu',
       isMe: true,
-      portionSize: Number(uData.family.myPortionSize || 1)
+      portionSize: mySkipped ? 0 : Number(uData.family.myPortionSize || 1),
+      skipped: mySkipped
     }];
     for (const m of (uData.family.members || [])) {
       if (m.email && m.email.toLowerCase() === myEmail) continue;
       list.push({
         name: m.name || 'Narys',
         isMe: false,
-        portionSize: Number(m.portionSize || 1)
+        portionSize: Number(m.portionSize || 1),
+        skipped: false
       });
     }
     return list;
@@ -122,6 +126,17 @@
 
   function generateFamilyCode() {
     return 'SEIMA-' + Math.floor(1000 + Math.random() * 9000);
+  }
+
+  function isMyDinnerSkipped(dayIdx) {
+    if (!userData || !userData.dayLogs) return false;
+    return userData.dayLogs[`${dayIdx}_Vakarienė_skip_dinner`] === true;
+  }
+
+  function getEffectiveMyFamilyPortion(dayIdx) {
+    if (!userData || !userData.family || !userData.family.enabled) return 1;
+    if (isMyDinnerSkipped(dayIdx)) return 0;
+    return Number(userData.family.myPortionSize || 1);
   }
 
   function buildDefaultWeekPlan(excludedIds = [], seedOffset = 0, familyDinnerExcluded = null, dinnerPortions = 1) {
@@ -832,15 +847,19 @@
     const dayIdx = ui.activeDay;
     const slots = getActiveSlots();
     const famActive = Boolean(userData.family && userData.family.enabled);
-    const myFamPortion = famActive ? Number(userData.family.myPortionSize || 1) : 1;
+    const myFamPortion = famActive ? getEffectiveMyFamilyPortion(dayIdx) : 1;
+    const famMembers = famActive ? getFamilyMembersWithMe(userData, dayIdx) : [];
+    const famCount = Math.max(1, famMembers.length);
     const metricsList = slots.map(slot => {
       const m = calcPlanSlotMetrics(dayIdx, slot);
       const isFamDinner = famActive && slot === 'Vakarienė' && m.portions > 0;
       const ratio = isFamDinner ? (myFamPortion / m.portions) : 1;
+      const myCost = isFamDinner ? (m.cost / famCount) : m.cost;
       return {
         slot,
         ...m,
         isFamDinner,
+        myCost,
         myKcal: Math.round(m.kcal * ratio),
         myProtein: Math.round(m.protein * ratio),
         myCarbs: Math.round(m.carbs * ratio),
@@ -849,7 +868,7 @@
     });
     const totalKcal = metricsList.reduce((s, m) => s + m.myKcal, 0);
     const totalProt = metricsList.reduce((s, m) => s + m.myProtein, 0);
-    const totalCost = metricsList.reduce((s, m) => s + m.cost, 0);
+    const totalCost = metricsList.reduce((s, m) => s + m.myCost, 0);
 
     const eatenKcal = metricsList.reduce((s, m) => s + (userData.dayLogs[`${dayIdx}_${m.slot}`] === 'ate' ? m.myKcal : 0), 0);
     const eatenProt = metricsList.reduce((s, m) => s + (userData.dayLogs[`${dayIdx}_${m.slot}`] === 'ate' ? m.myProtein : 0), 0);
@@ -918,16 +937,23 @@
                     <div class="text-xs text-white/85 mt-0.5">⏱ ${m.recipe.prepTime} min. • ${m.isFamDinner ? `Tau (${myFamPortion}x): ${m.myKcal} kcal • B: ${m.myProtein}g • A: ${m.myCarbs}g • R: ${m.myFat}g` : `${m.kcal} kcal • B: ${m.protein}g • A: ${m.carbs}g • R: ${m.fat}g`}</div>
                   </div>
                 </div>
-                <div class="p-3 grid grid-cols-3 gap-2">
-                  <button data-action="log-meal" data-slot="${m.slot}" data-status="ate" class="py-2 rounded-xl text-xs font-bold transition ${log === 'ate' ? 'bg-emerald-600 text-white' : 'bg-coral text-white'}">
-                    ${log === 'ate' ? '✓ Suvalgyta' : 'Suvalgiau'}
-                  </button>
-                  <button data-action="log-meal" data-slot="${m.slot}" data-status="skipped" class="py-2 rounded-xl text-xs font-bold transition ${log === 'skipped' ? 'bg-stone-800 text-white' : 'bg-stone-100 text-stone-700'}">
-                    Praleidau
-                  </button>
-                  <button data-action="open-swap" data-slot="${m.slot}" class="py-2 rounded-xl text-xs font-bold border border-stone-200 text-stone-700 bg-white">
-                    Keisti
-                  </button>
+                <div class="p-3 space-y-2">
+                  <div class="grid grid-cols-3 gap-2">
+                    <button data-action="log-meal" data-slot="${m.slot}" data-status="ate" class="py-2 rounded-xl text-xs font-bold transition ${log === 'ate' ? 'bg-emerald-600 text-white' : 'bg-coral text-white'}">
+                      ${log === 'ate' ? '✓ Suvalgyta' : 'Suvalgiau'}
+                    </button>
+                    <button data-action="log-meal" data-slot="${m.slot}" data-status="skipped" class="py-2 rounded-xl text-xs font-bold transition ${log === 'skipped' ? 'bg-stone-800 text-white' : 'bg-stone-100 text-stone-700'}">
+                      Praleidau
+                    </button>
+                    <button data-action="open-swap" data-slot="${m.slot}" class="py-2 rounded-xl text-xs font-bold border border-stone-200 text-stone-700 bg-white">
+                      Keisti
+                    </button>
+                  </div>
+                  ${m.slot === 'Vakarienė' && famActive ? `
+                    <button data-action="toggle-my-dinner-skip" class="w-full py-1.5 rounded-xl text-[11px] font-bold transition ${isMyDinnerSkipped(dayIdx) ? 'bg-amber-100 text-amber-900 border border-amber-300' : 'bg-stone-50 text-stone-500 border border-stone-200/70'}">
+                      ${isMyDinnerSkipped(dayIdx) ? '🍽️ Pažymėta: šią vakarienę nevalgysiu (paspausk, kad grąžintum)' : '🚫 Šiandien nevalgysiu vakarienės (mažinti mano porciją)'}
+                    </button>
+                  ` : ''}
                 </div>
               </div>
             `;
@@ -1037,15 +1063,20 @@
       grouped[prod.category].push({ pid, prod, grams: g, cost, best });
     }
 
-    const budgetDiff = userData.profile.weeklyBudget - (userData.shopMode === 'split' ? splitTotal : cheapestStore.total);
+    const famActiveCart = Boolean(userData.family && userData.family.enabled && userData.family.code);
+    const famMembersCount = famActiveCart ? Math.max(1, (userData.family.members || []).length || 1) : 1;
+    const effectiveBudget = userData.profile.weeklyBudget * famMembersCount;
+    const cartTotal = userData.shopMode === 'split' ? splitTotal : cheapestStore.total;
+    const budgetDiff = effectiveBudget - cartTotal;
 
     return `
       <div class="p-4">
         <div class="flex justify-between items-start mb-4">
           <div>
             <h1 class="text-2xl font-extrabold">Pirkinių krepšelis</h1>
-            <p class="text-xs text-stone-500">Suskaičiuota visai 7 dienų savaitei</p>
+            <p class="text-xs text-stone-500">Suskaičiuota visai 7 dienų savaitei${famActiveCart ? ` • Šeimos biudžetas: ${fmtEur(effectiveBudget)}` : ''}</p>
           </div>
+          <button data-action="copy-cart-list" class="px-3 py-1.5 rounded-xl bg-white border border-stone-200 text-xs font-bold text-ink shadow-sm">📋 Kopijuoti</button>
           <span class="px-2.5 py-1 rounded-full text-xs font-bold ${budgetDiff >= 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}">
             ${budgetDiff >= 0 ? 'Telpa į biudžetą' : 'Viršija ' + fmtEur(Math.abs(budgetDiff))}
           </span>
@@ -1346,7 +1377,7 @@
           `}
 
           ${isPlan && slot === 'Vakarienė' && userData.family && userData.family.enabled ? (() => {
-            const members = getFamilyMembersWithMe(userData);
+            const members = getFamilyMembersWithMe(userData, ui.activeDay);
             const entry = userData.weekPlan[ui.activeDay][slot];
             const onePortion = calcRecipeMetricsByObj(m.recipe, 1, entry.customGrams, entry.swapped);
             return `
@@ -1773,6 +1804,7 @@
       localStorage.setItem(ACTIVE_USER_KEY, email);
       ui.authError = '';
       loadCurrentUser();
+      syncFamilyFromCloud(false, true);
       showToast('Sveikas sugrįžęs, ' + userData.name + '!');
       render();
     }
@@ -1788,7 +1820,7 @@
       ui.activeUserEmail = el.dataset.email;
       localStorage.setItem(ACTIVE_USER_KEY, ui.activeUserEmail);
       loadCurrentUser();
-      syncCloudUserData('load');
+      syncCloudUserData('load').then(() => syncFamilyFromCloud(false, true));
       render();
       return;
     }
@@ -1858,17 +1890,20 @@
     else if (action === 'remove-ing') {
       const entry = userData.weekPlan[ui.activeDay][el.dataset.slot];
       entry.customGrams[el.dataset.orig] = 0;
+      if (el.dataset.slot === 'Vakarienė') pushFamilyDinnersToCloud();
       ui.activeIngredientModal = null;
     }
     else if (action === 'dislike-ing') {
       if (!userData.profile.excluded.includes(el.dataset.cur)) userData.profile.excluded.push(el.dataset.cur);
       const entry = userData.weekPlan[ui.activeDay][el.dataset.slot];
       entry.customGrams[el.dataset.orig] = 0;
+      if (el.dataset.slot === 'Vakarienė') pushFamilyDinnersToCloud();
       ui.activeIngredientModal = null;
     }
     else if (action === 'swap-ing') {
       const entry = userData.weekPlan[ui.activeDay][el.dataset.slot];
       entry.swapped[el.dataset.orig] = el.dataset.new;
+      if (el.dataset.slot === 'Vakarienė') pushFamilyDinnersToCloud();
       ui.activeIngredientModal.currentProductId = el.dataset.new;
     }
     else if (action === 'open-swap') {
@@ -1881,7 +1916,9 @@
     else if (action === 'open-deal-recipes') { ui.activeDealRecipesModal = el.dataset.product; }
     else if (action === 'apply-deal-recipe') {
       const slot = el.dataset.mealtype;
-      userData.weekPlan[ui.activeDay][slot] = { recipeId: el.dataset.recipe, portions: 1, customGrams: {}, swapped: {} };
+      const defPortions = (slot === 'Vakarienė' && userData.family && userData.family.enabled) ? getFamilyDinnerPortions(userData, ui.activeDay) : 1;
+      userData.weekPlan[ui.activeDay][slot] = { recipeId: el.dataset.recipe, portions: defPortions, customGrams: {}, swapped: {} };
+      if (slot === 'Vakarienė') pushFamilyDinnersToCloud();
       ui.activeDealRecipesModal = null;
       ui.activeRecipeModal = null;
       ui.activeTab = 'planas';
@@ -1927,11 +1964,44 @@
       const famEx = userData.family && userData.family.enabled ? getFamilyExcluded(userData) : null;
       const famPortions = getFamilyDinnerPortions(userData);
       userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, offset, famEx, famPortions);
+      if (userData.family && userData.family.enabled) pushFamilyDinnersToCloud();
       ui.activeTab = 'planas';
       showToast('Sugeneruotas naujas 7 dienų planas!');
     }
     else if (action === 'restart-onboarding') { userData.onboarded = false; userData.onboardingStep = 1; }
     else if (action === 'reset-day') { userData.dayLogs = {}; showToast('Žymėjimai išvalyti'); }
+    else if (action === 'toggle-my-dinner-skip') {
+      const k = `${ui.activeDay}_Vakarienė_skip_dinner`;
+      userData.dayLogs[k] = !userData.dayLogs[k];
+      const nextPortions = getFamilyDinnerPortions(userData, ui.activeDay);
+      if (userData.weekPlan[ui.activeDay] && userData.weekPlan[ui.activeDay]['Vakarienė']) {
+        userData.weekPlan[ui.activeDay]['Vakarienė'].portions = nextPortions;
+      }
+      pushFamilyDinnersToCloud();
+      showToast(userData.dayLogs[k] ? 'Šiandien vakarienės nevalgysi (porcijos perskaičiuotos)' : 'Vakarienės porcija grąžinta');
+    }
+    else if (action === 'copy-cart-list') {
+      const slots = getActiveSlots();
+      const totals = {};
+      for (let d = 0; d < 7; d++) {
+        for (const slot of slots) {
+          const m = calcPlanSlotMetrics(d, slot);
+          for (const item of m.items) totals[item.productId] = (totals[item.productId] || 0) + item.grams;
+        }
+      }
+      const lines = Object.entries(totals).map(([pid, g]) => {
+        const prod = DB.products[pid];
+        if (!prod) return null;
+        const qty = g >= 1000 ? (g / 1000).toFixed(2).replace('.', ',') + ' ' + prod.unit : g + ' g';
+        return `- ${prod.name}: ${qty}`;
+      }).filter(Boolean);
+      const txt = 'Mitybos Planas LT — Pirkinių sąrašas:\n' + lines.join('\n');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).catch(() => {});
+      }
+      showToast('Pirkinių sąrašas nukopijuotas!');
+      return;
+    }
     else if (action === 'sync-family-now') {
       syncFamilyFromCloud(true, false);
       return;
