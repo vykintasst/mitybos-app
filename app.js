@@ -27,23 +27,84 @@
     return 'h_' + Math.abs(h).toString(36);
   }
 
-  function buildDefaultWeekPlan(excludedIds = [], seedOffset = 0) {
-    const isAllowed = (r) => !r.ingredients.some(i => excludedIds.includes(i.productId));
-    const byType = (type) => {
-      const filtered = DB.recipes.filter(r => r.mealType === type && isAllowed(r));
+  const FAMILY_DISLIKES_OPTIONS = [
+    { id: 'salmon', label: '🐟 Lašiša' },
+    { id: 'tuna', label: '🐟 Tunas' },
+    { id: 'cod', label: '🐟 Menkė' },
+    { id: 'pork_loin', label: '🥩 Kiauliena' },
+    { id: 'beef_mince', label: '🥩 Jautiena' },
+    { id: 'mushrooms', label: '🍄 Grybai' },
+    { id: 'broccoli', label: '🥦 Brokoliai' },
+    { id: 'spinach', label: '🥬 Špinatai' },
+    { id: 'cabbage', label: '🥬 Kopūstai' },
+    { id: 'beans', label: '🫘 Pupelės' },
+    { id: 'cottage_cheese', label: '🧀 Varškė' },
+    { id: 'cheese', label: '🧀 Sūris' },
+    { id: 'tofu', label: '⬜ Tofu' },
+    { id: 'nuts', label: '🥜 Riešutai' }
+  ];
+
+  function ensureFamilyStruct(uData) {
+    if (!uData) return;
+    if (!uData.family) {
+      uData.family = { enabled: false, members: [] };
+    }
+    if (!Array.isArray(uData.family.members)) uData.family.members = [];
+  }
+
+  function getFamilyExcluded(uData) {
+    if (!uData) return [];
+    const set = new Set(uData.profile && uData.profile.excluded ? uData.profile.excluded : []);
+    if (uData.family && uData.family.enabled) {
+      for (const m of (uData.family.members || [])) {
+        for (const ex of (m.excluded || [])) set.add(ex);
+      }
+    }
+    return Array.from(set);
+  }
+
+  function getFamilyDinnerPortions(uData) {
+    if (!uData || !uData.family || !uData.family.enabled) return 1;
+    let total = 1; // main user
+    for (const m of (uData.family.members || [])) {
+      total += Number(m.portionSize || 1);
+    }
+    return Math.round(total * 2) / 2;
+  }
+
+  function getRecipeConflictsForFamily(recipe, uData) {
+    if (!uData || !uData.family || !uData.family.enabled) return [];
+    const conflicts = [];
+    const ingIds = recipe.ingredients.map(i => i.productId);
+    const userEx = (uData.profile && uData.profile.excluded) || [];
+    if (ingIds.some(id => userEx.includes(id))) {
+      conflicts.push(uData.name || 'Tu');
+    }
+    for (const m of (uData.family.members || [])) {
+      if (ingIds.some(id => (m.excluded || []).includes(id))) {
+        conflicts.push(m.name);
+      }
+    }
+    return conflicts;
+  }
+
+  function buildDefaultWeekPlan(excludedIds = [], seedOffset = 0, familyDinnerExcluded = null, dinnerPortions = 1) {
+    const isAllowed = (r, exList) => !r.ingredients.some(i => exList.includes(i.productId));
+    const byType = (type, exList) => {
+      const filtered = DB.recipes.filter(r => r.mealType === type && isAllowed(r, exList));
       return filtered.length ? filtered : DB.recipes.filter(r => r.mealType === type);
     };
-    const bList = byType('Pusryčiai');
-    const lList = byType('Pietūs');
-    const dList = byType('Vakarienė');
-    const sList = byType('Užkandis');
+    const bList = byType('Pusryčiai', excludedIds);
+    const lList = byType('Pietūs', excludedIds);
+    const dList = byType('Vakarienė', familyDinnerExcluded !== null ? familyDinnerExcluded : excludedIds);
+    const sList = byType('Užkandis', excludedIds);
 
     const week = {};
     for (let i = 0; i < 7; i++) {
       week[i] = {
         Pusryčiai: { recipeId: bList[(i + seedOffset) % bList.length].id, portions: 1, customGrams: {}, swapped: {} },
         Pietūs:    { recipeId: lList[(i + seedOffset) % lList.length].id, portions: 1, customGrams: {}, swapped: {} },
-        Vakarienė: { recipeId: dList[(i + seedOffset) % dList.length].id, portions: 1, customGrams: {}, swapped: {} },
+        Vakarienė: { recipeId: dList[(i + seedOffset) % dList.length].id, portions: dinnerPortions, customGrams: {}, swapped: {} },
         Užkandis:  { recipeId: sList[(i + seedOffset) % sList.length].id, portions: 1, customGrams: {}, swapped: {} }
       };
     }
@@ -68,25 +129,27 @@
       dayLogs: {},
       checkedItems: {},
       favorites: [],
-      savedDiets: [],
+      savedDiets: [], // [{ id, date, label, profile, weekPlan }]
+      family: { enabled: false, members: [] },
       shopMode: 'single',
       lastSaved: new Date().toISOString()
     };
   }
 
+  // Runtime UI state
   let ui = {
-    authMode: 'login',
+    authMode: 'login', // login | register
     authError: '',
     activeUserEmail: localStorage.getItem(ACTIVE_USER_KEY) || null,
-    activeTab: 'planas',
+    activeTab: 'planas', // planas | receptai | krepselis | akcijos | profilis
     activeDay: 0,
     discountStoreFilter: 'all',
     recipeSearch: '',
     recipeFilter: 'Visi',
-    activeRecipeModal: null,
-    activeIngredientModal: null,
-    activeSwapModal: null,
-    activeDealRecipesModal: null,
+    activeRecipeModal: null,      // { mode: 'plan'|'browse', slot?, recipeId? }
+    activeIngredientModal: null,  // { slot, origProductId, currentProductId }
+    activeSwapModal: null,        // slot
+    activeDealRecipesModal: null, // productId
     swapSearch: '',
     swapFilter: 'Visi',
     liveSource: 'seed',
@@ -110,6 +173,7 @@
     userData = users[ui.activeUserEmail].data;
     if (!userData.weekPlan) userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, 0);
     if (!userData.savedDiets) userData.savedDiets = [];
+    ensureFamilyStruct(userData);
   }
 
   function persistUserData() {
@@ -169,6 +233,7 @@
     const rows = await res.json();
     if (!rows.length || !rows[0].payload) return null;
     const p = rows[0].payload;
+    // Support both new { passwordHash, recoveryHash, data } and legacy plain userData
     if (p && p.data && p.passwordHash) return p;
     return { passwordHash: null, recoveryHash: null, data: p };
   }
@@ -205,6 +270,7 @@
           userData = remote.data;
           if (!userData.weekPlan) userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, 0);
           if (!userData.savedDiets) userData.savedDiets = [];
+    ensureFamilyStruct(userData);
           users[emailKey] = {
             passwordHash: remote.passwordHash || (users[emailKey] && users[emailKey].passwordHash) || '',
             recoveryHash: remote.recoveryHash || (users[emailKey] && users[emailKey].recoveryHash) || '',
@@ -449,7 +515,7 @@
     `;
   }
 
-  // ---------- ONBOARDING ----------
+    // ---------- ONBOARDING ----------
   function renderOnboarding() {
     const step = userData.onboardingStep;
     const totalSteps = 6;
@@ -667,6 +733,12 @@
                   <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent"></div>
                   <div class="absolute top-3 left-3 flex gap-1.5">
                     <span class="px-2.5 py-1 rounded-full bg-white/95 text-ink text-xs font-bold">${m.slot}</span>
+                    ${m.slot === 'Vakarienė' && userData.family && userData.family.enabled ? (() => {
+                      const conflicts = getRecipeConflictsForFamily(m.recipe, userData);
+                      return conflicts.length === 0
+                        ? `<span class="px-2.5 py-1 rounded-full bg-emerald-600 text-white text-xs font-bold">👨‍👩‍👧‍👦 Šeimai (${m.portions} porc.)</span>`
+                        : `<span class="px-2.5 py-1 rounded-full bg-amber-500 text-white text-xs font-bold">⚠️ Netinka: ${conflicts.join(', ')}</span>`;
+                    })() : ''}
                     ${m.discountCount > 0 ? `<span class="px-2.5 py-1 rounded-full bg-coral text-white text-xs font-bold">🔥 ${m.discountCount} su akcija</span>` : ''}
                   </div>
                   <div class="absolute top-3 right-3 flex items-center gap-1.5">
@@ -697,7 +769,7 @@
     `;
   }
 
-  // ---------- RECEPTAI TAB ----------
+  // ---------- RECEPTAI TAB (Browse all 105 recipes) ----------
   function renderRecipesTab() {
     const q = ui.recipeSearch.toLowerCase();
     const filters = ['Visi', 'Mėgstamiausi', 'Pusryčiai', 'Pietūs', 'Vakarienė', 'Užkandis', 'Daug baltymų', 'Taupu', 'Greita', 'Karšto oro gruzdintuvė', 'Vegetariška', 'Veganiška'];
@@ -958,6 +1030,68 @@
           </button>
         </div>
 
+        <div class="bg-white rounded-2xl p-4 shadow-sm border border-stone-100 mb-5">
+          <div class="flex items-center justify-between mb-2">
+            <div>
+              <div class="text-xs font-bold uppercase tracking-wider text-coral">👨‍👩‍👧‍👦 Šeimos vakarienė</div>
+              <div class="text-[11px] text-stone-500">1 bendra vakarienė, kuri tinka visiems šeimos nariams</div>
+            </div>
+            <label class="inline-flex items-center cursor-pointer">
+              <input type="checkbox" data-action="toggle-family-mode" ${userData.family.enabled ? 'checked' : ''} class="w-5 h-5 accent-coral" />
+            </label>
+          </div>
+
+          ${userData.family.enabled ? (() => {
+            const famEx = getFamilyExcluded(userData);
+            const matchingDinners = DB.recipes.filter(r => r.mealType === 'Vakarienė' && !r.ingredients.some(i => famEx.includes(i.productId))).length;
+            const totalPortions = getFamilyDinnerPortions(userData);
+            return `
+              <div class="mt-3 pt-3 border-t border-stone-100">
+                <div class="flex items-center justify-between text-xs bg-orange-50/70 text-ink p-2.5 rounded-xl mb-3">
+                  <span>Visai šeimai tinka: <strong class="text-coral">${matchingDinners}</strong> vakarienės</span>
+                  <span>Porcijos: <strong>${totalPortions}</strong></span>
+                </div>
+
+                <div class="space-y-3 mb-3">
+                  ${userData.family.members.length === 0 ? `
+                    <p class="text-xs text-stone-400">Pridėk šeimos narius apačioje (pvz., Mama, Tėtis, Sesė) ir pažymėk, ko jie nevalgo.</p>
+                  ` : userData.family.members.map(m => `
+                    <div class="p-3 rounded-xl bg-bg border border-stone-200/80">
+                      <div class="flex items-center justify-between mb-2">
+                        <div class="font-bold text-sm">${m.name}</div>
+                        <div class="flex items-center gap-1.5">
+                          ${[0.5, 1, 1.5].map(sz => `
+                            <button data-action="set-member-portion" data-mid="${m.id}" data-val="${sz}" class="px-2 py-0.5 rounded-md text-[10px] font-bold ${Number(m.portionSize || 1) === sz ? 'bg-coral text-white' : 'bg-white border border-stone-200 text-stone-500'}">${sz}x</button>
+                          `).join('')}
+                          <button data-action="remove-family-member" data-mid="${m.id}" class="ml-1 w-6 h-6 rounded-md bg-stone-200 text-stone-600 text-xs font-bold">✕</button>
+                        </div>
+                      </div>
+                      <div class="text-[10px] text-stone-400 mb-1.5">Nevalgo (paspausk, kad pažymėtum):</div>
+                      <div class="flex flex-wrap gap-1.5">
+                        ${FAMILY_DISLIKES_OPTIONS.map(opt => {
+                          const ex = (m.excluded || []).includes(opt.id);
+                          return `<button data-action="toggle-member-exclude" data-mid="${m.id}" data-pid="${opt.id}" class="px-2 py-1 rounded-lg text-[11px] font-medium border transition ${ex ? 'bg-stone-800 text-white border-stone-800' : 'bg-white text-stone-600 border-stone-200'}">${opt.label}</button>`;
+                        }).join('')}
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+
+                <form id="add-family-form" class="flex gap-2 mb-3">
+                  <input name="memberName" type="text" required placeholder="Vardas (pvz. Mama, Tėtis, Sesė)" class="flex-1 p-2.5 rounded-xl bg-bg border border-stone-200 text-xs outline-none focus:border-coral" />
+                  <button type="submit" class="px-3.5 py-2.5 rounded-xl bg-ink text-white text-xs font-bold whitespace-nowrap">+ Pridėti</button>
+                </form>
+
+                <button data-action="apply-family-dinners" class="w-full py-2.5 rounded-xl bg-coral text-white text-xs font-bold shadow-sm">
+                  ✨ Pritaikyti visas 7 vakarienes šeimai (${totalPortions} porc.)
+                </button>
+              </div>
+            `;
+          })() : `
+            <p class="text-[11px] text-stone-400 mt-1">Įjunk jungiklį viršuje, kad galėtum pridėti šeimos narius ir jų nemėgstamus produktus.</p>
+          `}
+        </div>
+
         <div class="bg-white rounded-2xl p-4 shadow-sm border border-stone-100">
           <div class="text-xs font-bold uppercase tracking-wider text-stone-400 mb-3">Ankstesni pasirinkimai ir išsaugotos dietos (${userData.savedDiets.length})</div>
           ${userData.savedDiets.length === 0 ? `
@@ -972,7 +1106,7 @@
                   </div>
                   <div class="flex gap-1.5">
                     <button data-action="restore-snapshot" data-id="${snap.id}" class="px-2.5 py-1.5 rounded-lg bg-coral text-white text-[11px] font-bold">Atkurti</button>
-                    <button data-action="delete-snapshot" data-id="${snap.id}" class="px-2.5 py-1.5 rounded-lg bg-stone-200 text-stone-600 text-[11px] font-bold">✕</button>
+                    <button data-action="delete-snapshot" data-id="${snap.id}" class="px-2 py-1.5 rounded-lg bg-stone-200 text-stone-600 text-[11px] font-bold">✕</button>
                   </div>
                 </div>
               `).join('')}
@@ -1121,10 +1255,14 @@
     if (!ui.activeSwapModal) return '';
     const slot = ui.activeSwapModal;
     const q = ui.swapSearch.toLowerCase();
-    const filters = ['Visi', 'Mėgstamiausi', 'Pusryčiai', 'Pietūs', 'Vakarienė', 'Užkandis', 'Daug baltymų', 'Greita', 'Taupu', 'Karšto oro gruzdintuvė'];
+    const filters = userData.family && userData.family.enabled
+      ? ['Visai šeimai', 'Visi', 'Mėgstamiausi', 'Pusryčiai', 'Pietūs', 'Vakarienė', 'Užkandis', 'Daug baltymų', 'Greita', 'Taupu', 'Karšto oro gruzdintuvė']
+      : ['Visi', 'Mėgstamiausi', 'Pusryčiai', 'Pietūs', 'Vakarienė', 'Užkandis', 'Daug baltymų', 'Greita', 'Taupu', 'Karšto oro gruzdintuvė'];
 
+    const famEx = getFamilyExcluded(userData);
     const list = DB.recipes.filter(r => {
       if (q && !r.title.toLowerCase().includes(q)) return false;
+      if (ui.swapFilter === 'Visai šeimai') return r.mealType === 'Vakarienė' && !r.ingredients.some(i => famEx.includes(i.productId));
       if (ui.swapFilter === 'Mėgstamiausi') return userData.favorites.includes(r.id);
       if (['Pusryčiai', 'Pietūs', 'Vakarienė', 'Užkandis'].includes(ui.swapFilter)) return r.mealType === ui.swapFilter;
       if (ui.swapFilter !== 'Visi') return r.tags.includes(ui.swapFilter);
@@ -1237,6 +1375,24 @@
 
   // ---------- EVENTS ----------
   document.addEventListener('submit', async (e) => {
+    if (e.target.id === 'add-family-form') {
+      e.preventDefault();
+      if (!userData) return;
+      ensureFamilyStruct(userData);
+      const fd = new FormData(e.target);
+      const mName = (fd.get('memberName') || '').toString().trim();
+      if (!mName) return;
+      userData.family.members.push({
+        id: 'm_' + Date.now(),
+        name: mName,
+        excluded: [],
+        portionSize: 1
+      });
+      persistUserData();
+      showToast('Pridėtas šeimos narys: ' + mName);
+      render();
+      return;
+    }
     if (e.target.id !== 'auth-form') return;
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -1426,7 +1582,7 @@
     else if (action === 'open-swap') {
       ui.activeSwapModal = el.dataset.slot;
       ui.swapSearch = '';
-      ui.swapFilter = el.dataset.slot;
+      ui.swapFilter = (el.dataset.slot === 'Vakarienė' && userData.family && userData.family.enabled) ? 'Visai šeimai' : el.dataset.slot;
     }
     else if (action === 'set-swap-filter') { ui.swapFilter = el.dataset.val; }
     else if (action === 'set-recipe-filter') { ui.recipeFilter = el.dataset.val; }
@@ -1447,10 +1603,11 @@
     }
     else if (action === 'change-portions') {
       const entry = userData.weekPlan[ui.activeDay][el.dataset.slot];
-      entry.portions = Math.max(0.5, Math.min(5, entry.portions + Number(el.dataset.delta)));
+      entry.portions = Math.max(0.5, Math.min(12, entry.portions + Number(el.dataset.delta)));
     }
     else if (action === 'select-swap') {
-      userData.weekPlan[ui.activeDay][el.dataset.slot] = { recipeId: el.dataset.recipe, portions: 1, customGrams: {}, swapped: {} };
+      const defPortions = (el.dataset.slot === 'Vakarienė' && userData.family && userData.family.enabled) ? getFamilyDinnerPortions(userData) : 1;
+      userData.weekPlan[ui.activeDay][el.dataset.slot] = { recipeId: el.dataset.recipe, portions: defPortions, customGrams: {}, swapped: {} };
       ui.activeSwapModal = null;
     }
     else if (action === 'set-shop-mode') { userData.shopMode = el.dataset.val; }
@@ -1473,12 +1630,53 @@
     }
     else if (action === 'regenerate-week') {
       const offset = Math.floor(Math.random() * 20) + 1;
-      userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, offset);
+      const famEx = userData.family && userData.family.enabled ? getFamilyExcluded(userData) : null;
+      const famPortions = getFamilyDinnerPortions(userData);
+      userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, offset, famEx, famPortions);
       ui.activeTab = 'planas';
       showToast('Sugeneruotas naujas 7 dienų planas!');
     }
     else if (action === 'restart-onboarding') { userData.onboarded = false; userData.onboardingStep = 1; }
     else if (action === 'reset-day') { userData.dayLogs = {}; showToast('Žymėjimai išvalyti'); }
+    else if (action === 'remove-family-member') {
+      ensureFamilyStruct(userData);
+      userData.family.members = userData.family.members.filter(m => m.id !== el.dataset.mid);
+    }
+    else if (action === 'set-member-portion') {
+      ensureFamilyStruct(userData);
+      const m = userData.family.members.find(x => x.id === el.dataset.mid);
+      if (m) m.portionSize = Number(el.dataset.val);
+    }
+    else if (action === 'toggle-member-exclude') {
+      ensureFamilyStruct(userData);
+      const m = userData.family.members.find(x => x.id === el.dataset.mid);
+      if (m) {
+        if (!m.excluded) m.excluded = [];
+        const idx = m.excluded.indexOf(el.dataset.pid);
+        if (idx >= 0) m.excluded.splice(idx, 1);
+        else m.excluded.push(el.dataset.pid);
+      }
+    }
+    else if (action === 'apply-family-dinners') {
+      ensureFamilyStruct(userData);
+      const famEx = getFamilyExcluded(userData);
+      const famPortions = getFamilyDinnerPortions(userData);
+      const safeDinners = DB.recipes.filter(r => r.mealType === 'Vakarienė' && !r.ingredients.some(i => famEx.includes(i.productId)));
+      if (safeDinners.length === 0) {
+        showToast('Per daug apribojimų — nerasta tinkamų vakarienių!');
+      } else {
+        for (let d = 0; d < 7; d++) {
+          userData.weekPlan[d]['Vakarienė'] = {
+            recipeId: safeDinners[d % safeDinners.length].id,
+            portions: famPortions,
+            customGrams: {},
+            swapped: {}
+          };
+        }
+        ui.activeTab = 'planas';
+        showToast(`Visos 7 vakarienės pritaikytos šeimai (${famPortions} porc.)!`);
+      }
+    }
     else return;
 
     persistUserData();
@@ -1505,6 +1703,12 @@
     const action = el.dataset.action;
     if (!action || !userData) return;
     if (action === 'toggle-loyalty') { userData.profile.hasLoyalty = el.checked; persistUserData(); render(); }
+    else if (action === 'toggle-family-mode') {
+      ensureFamilyStruct(userData);
+      userData.family.enabled = el.checked;
+      persistUserData();
+      render();
+    }
     else if (action === 'toggle-cart-item') { userData.checkedItems[el.dataset.val] = el.checked; persistUserData(); render(); }
   });
 
