@@ -337,6 +337,7 @@
   function renderAuthScreen() {
     const existingUsers = Object.entries(getAllUsers());
     const isReg = ui.authMode === 'register';
+    const isReset = ui.authMode === 'reset';
 
     return `
       <div class="p-6 min-h-screen flex flex-col justify-center">
@@ -347,10 +348,17 @@
         </div>
 
         <div class="bg-white rounded-3xl p-5 shadow-sm border border-stone-100 mb-5">
-          <div class="grid grid-cols-2 gap-2 bg-stone-100 p-1 rounded-xl mb-4">
-            <button data-action="set-auth-mode" data-val="login" class="py-2 rounded-lg text-xs font-bold transition ${!isReg ? 'bg-white text-ink shadow-sm' : 'text-stone-500'}">Prisijungti</button>
-            <button data-action="set-auth-mode" data-val="register" class="py-2 rounded-lg text-xs font-bold transition ${isReg ? 'bg-white text-ink shadow-sm' : 'text-stone-500'}">Registruotis</button>
-          </div>
+          ${!isReset ? `
+            <div class="grid grid-cols-2 gap-2 bg-stone-100 p-1 rounded-xl mb-4">
+              <button data-action="set-auth-mode" data-val="login" class="py-2 rounded-lg text-xs font-bold transition ${!isReg ? 'bg-white text-ink shadow-sm' : 'text-stone-500'}">Prisijungti</button>
+              <button data-action="set-auth-mode" data-val="register" class="py-2 rounded-lg text-xs font-bold transition ${isReg ? 'bg-white text-ink shadow-sm' : 'text-stone-500'}">Registruotis</button>
+            </div>
+          ` : `
+            <div class="flex items-center justify-between mb-4">
+              <h2 class="font-extrabold text-base">Slaptažodžio atkūrimas</h2>
+              <button data-action="set-auth-mode" data-val="login" class="text-xs font-bold text-coral">← Atgal</button>
+            </div>
+          `}
 
           <form id="auth-form" class="space-y-3">
             ${isReg ? `
@@ -363,15 +371,40 @@
               <label class="text-xs font-semibold text-stone-500 block mb-1">El. paštas arba vartotojo vardas</label>
               <input name="email" type="text" required placeholder="pvz. vardas@email.lt" class="w-full p-3 rounded-xl bg-bg border border-stone-200 text-sm outline-none focus:border-coral" />
             </div>
-            <div>
-              <label class="text-xs font-semibold text-stone-500 block mb-1">Slaptažodis</label>
-              <input name="password" type="password" required minlength="3" placeholder="••••••" class="w-full p-3 rounded-xl bg-bg border border-stone-200 text-sm outline-none focus:border-coral" />
-            </div>
+            ${isReg ? `
+              <div>
+                <label class="text-xs font-semibold text-stone-500 block mb-1">Atsarginis žodis (jei pamirši slaptažodį)</label>
+                <input name="recovery" type="text" required placeholder="pvz. augintinio vardas arba miestas" class="w-full p-3 rounded-xl bg-bg border border-stone-200 text-sm outline-none focus:border-coral" />
+              </div>
+            ` : ''}
+            ${isReset ? `
+              <div>
+                <label class="text-xs font-semibold text-stone-500 block mb-1">Atsarginis žodis (arba tavo vardas senesnei paskyrai)</label>
+                <input name="recovery" type="text" required placeholder="Įvesk atsarginį žodį" class="w-full p-3 rounded-xl bg-bg border border-stone-200 text-sm outline-none focus:border-coral" />
+              </div>
+              <div>
+                <label class="text-xs font-semibold text-stone-500 block mb-1">Naujas slaptažodis</label>
+                <input name="password" type="password" required minlength="3" placeholder="••••••" class="w-full p-3 rounded-xl bg-bg border border-stone-200 text-sm outline-none focus:border-coral" />
+              </div>
+            ` : `
+              <div>
+                <label class="text-xs font-semibold text-stone-500 block mb-1">Slaptažodis</label>
+                <input name="password" type="password" required minlength="3" placeholder="••••••" class="w-full p-3 rounded-xl bg-bg border border-stone-200 text-sm outline-none focus:border-coral" />
+              </div>
+            `}
             ${ui.authError ? `<div class="text-xs font-semibold text-red-600 bg-red-50 p-2.5 rounded-xl">${ui.authError}</div>` : ''}
             <button type="submit" class="w-full py-3.5 rounded-2xl bg-coral hover:bg-coralDark text-white font-bold text-sm shadow-sm transition">
-              ${isReg ? 'Sukurti paskyrą ir pradėti →' : 'Prisijungti →'}
+              ${isReg ? 'Sukurti paskyrą ir pradėti →' : isReset ? 'Pakeisti slaptažodį →' : 'Prisijungti →'}
             </button>
           </form>
+
+          ${!isReg && !isReset ? `
+            <div class="text-center mt-3">
+              <button data-action="set-auth-mode" data-val="reset" class="text-xs font-semibold text-stone-500 hover:text-coral transition">
+                Pamiršai slaptažodį?
+              </button>
+            </div>
+          ` : ''}
         </div>
 
         ${existingUsers.length ? `
@@ -394,7 +427,7 @@
     `;
   }
 
-  // ---------- ONBOARDING ----------
+    // ---------- ONBOARDING ----------
   function renderOnboarding() {
     const step = userData.onboardingStep;
     const totalSteps = 6;
@@ -1188,6 +1221,7 @@
     const email = (fd.get('email') || '').toString().trim().toLowerCase();
     const pass = (fd.get('password') || '').toString();
     const name = (fd.get('name') || '').toString().trim();
+    const recovery = (fd.get('recovery') || '').toString().trim().toLowerCase();
     const users = getAllUsers();
 
     if (ui.authMode === 'register') {
@@ -1198,6 +1232,7 @@
       }
       users[email] = {
         passwordHash: simpleHash(pass),
+        recoveryHash: simpleHash(recovery),
         data: createEmptyUserData(name || email.split('@')[0])
       };
       saveAllUsers(users);
@@ -1207,6 +1242,31 @@
       loadCurrentUser();
       persistUserData();
       showToast('Paskyra sukurta!');
+      render();
+    } else if (ui.authMode === 'reset') {
+      const target = users[email];
+      if (!target) {
+        ui.authError = 'Paskyra su tokiu el. paštu / vardu nerasta.';
+        render();
+        return;
+      }
+      const hasRecovery = !!target.recoveryHash;
+      const valid = hasRecovery
+        ? target.recoveryHash === simpleHash(recovery)
+        : (target.data && target.data.name && target.data.name.trim().toLowerCase() === recovery);
+      if (!valid) {
+        ui.authError = hasRecovery
+          ? 'Neteisingas atsarginis žodis.'
+          : 'Neteisingas vardas (šiai senesnei paskyrai įvesk savo vardą).';
+        render();
+        return;
+      }
+      target.passwordHash = simpleHash(pass);
+      if (!hasRecovery) target.recoveryHash = simpleHash(recovery);
+      saveAllUsers(users);
+      ui.authMode = 'login';
+      ui.authError = '';
+      showToast('Slaptažodis sėkmingai pakeistas! Dabar prisijunk.');
       render();
     } else {
       if (!users[email] || users[email].passwordHash !== simpleHash(pass)) {
