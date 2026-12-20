@@ -47,8 +47,11 @@
   function ensureFamilyStruct(uData) {
     if (!uData) return;
     if (!uData.family) {
-      uData.family = { enabled: false, members: [] };
+      uData.family = { enabled: false, code: null, name: '', myPortionSize: 1, members: [] };
     }
+    if (uData.family.code === undefined) uData.family.code = null;
+    if (uData.family.name === undefined) uData.family.name = '';
+    if (!uData.family.myPortionSize) uData.family.myPortionSize = 1;
     if (!Array.isArray(uData.family.members)) uData.family.members = [];
   }
 
@@ -65,27 +68,41 @@
 
   function getFamilyDinnerPortions(uData) {
     if (!uData || !uData.family || !uData.family.enabled) return 1;
-    let total = 1; // main user
+    const myEmail = (ui.activeUserEmail || '').toLowerCase();
+    let total = 0;
+    let countedMe = false;
     for (const m of (uData.family.members || [])) {
-      total += Number(m.portionSize || 1);
+      if (m.email && m.email.toLowerCase() === myEmail) {
+        total += Number(uData.family.myPortionSize || m.portionSize || 1);
+        countedMe = true;
+      } else {
+        total += Number(m.portionSize || 1);
+      }
     }
-    return Math.round(total * 2) / 2;
+    if (!countedMe) total += Number(uData.family.myPortionSize || 1);
+    return Math.max(1, Math.round(total * 2) / 2);
   }
 
   function getRecipeConflictsForFamily(recipe, uData) {
     if (!uData || !uData.family || !uData.family.enabled) return [];
     const conflicts = [];
     const ingIds = recipe.ingredients.map(i => i.productId);
+    const myEmail = (ui.activeUserEmail || '').toLowerCase();
     const userEx = (uData.profile && uData.profile.excluded) || [];
     if (ingIds.some(id => userEx.includes(id))) {
       conflicts.push(uData.name || 'Tu');
     }
     for (const m of (uData.family.members || [])) {
+      if (m.email && m.email.toLowerCase() === myEmail) continue;
       if (ingIds.some(id => (m.excluded || []).includes(id))) {
         conflicts.push(m.name);
       }
     }
     return conflicts;
+  }
+
+  function generateFamilyCode() {
+    return 'SEIMA-' + Math.floor(1000 + Math.random() * 9000);
   }
 
   function buildDefaultWeekPlan(excludedIds = [], seedOffset = 0, familyDinnerExcluded = null, dinnerPortions = 1) {
@@ -282,6 +299,123 @@
       }
     } catch (e) {
       console.warn('Cloud sync praleistas:', e);
+    }
+  }
+
+  async function cloudFetchFamily(code) {
+    if (!hasCloudConfig() || !code) return null;
+    const cfg = window.APP_CONFIG;
+    const res = await fetch(`${cfg.SUPABASE_URL}/rest/v1/families?code=eq.${encodeURIComponent(code.toUpperCase())}&select=*`, {
+      headers: {
+        apikey: cfg.SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${cfg.SUPABASE_ANON_KEY}`
+      }
+    });
+    if (!res.ok) throw new Error('Family fetch failed: ' + res.status);
+    const rows = await res.json();
+    return rows.length ? rows[0] : null;
+  }
+
+  async function cloudSaveFamily(familyRow) {
+    if (!hasCloudConfig() || !familyRow || !familyRow.code) return;
+    const cfg = window.APP_CONFIG;
+    const res = await fetch(`${cfg.SUPABASE_URL}/rest/v1/families`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${cfg.SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates'
+      },
+      body: JSON.stringify({
+        code: familyRow.code.toUpperCase(),
+        name: familyRow.name || 'Mūsų šeima',
+        members: familyRow.members || {},
+        dinners: familyRow.dinners || {},
+        updated_at: new Date().toISOString()
+      })
+    });
+    if (!res.ok) throw new Error('Family save failed: ' + res.status);
+  }
+
+  async function syncFamilyFromCloud(pushMyProfile = false, silent = true) {
+    if (!hasCloudConfig() || !userData || !ui.activeUserEmail) return;
+    ensureFamilyStruct(userData);
+    if (!userData.family.code) return;
+    try {
+      const fam = await cloudFetchFamily(userData.family.code);
+      if (!fam) {
+        if (!silent) showToast('Šeima su tokiu kodu nerasta.');
+        return;
+      }
+      const membersMap = (fam.members && typeof fam.members === 'object') ? { ...fam.members } : {};
+      const myEmail = ui.activeUserEmail.toLowerCase();
+      const myEntry = {
+        email: myEmail,
+        name: userData.name || myEmail.split('@')[0],
+        excluded: Array.isArray(userData.profile.excluded) ? userData.profile.excluded : [],
+        portionSize: Number(userData.family.myPortionSize || 1)
+      };
+
+      const prevJson = JSON.stringify(membersMap[myEmail] || {});
+      const nextJson = JSON.stringify(myEntry);
+      if (pushMyProfile || prevJson !== nextJson) {
+        membersMap[myEmail] = myEntry;
+        fam.members = membersMap;
+        await cloudSaveFamily(fam);
+      }
+
+      userData.family.enabled = true;
+      userData.family.name = fam.name || userData.family.name;
+      userData.family.members = Object.values(membersMap);
+
+      if (fam.dinners && typeof fam.dinners === 'object' && Object.keys(fam.dinners).length > 0) {
+        for (let d = 0; d < 7; d++) {
+          if (fam.dinners[d] && userData.weekPlan[d]) {
+            userData.weekPlan[d]['Vakarienė'] = structuredClone(fam.dinners[d]);
+          }
+        }
+      }
+
+      const users = getAllUsers();
+      if (users[ui.activeUserEmail]) {
+        users[ui.activeUserEmail].data = userData;
+        saveAllUsers(users);
+      }
+      render();
+      if (!silent) showToast('Šeimos planas atnaujintas!');
+    } catch (e) {
+      console.warn('Family sync klaida:', e);
+      if (!silent) showToast('Nepavyko sinchronizuoti šeimos.');
+    }
+  }
+
+  async function pushFamilyDinnersToCloud() {
+    if (!hasCloudConfig() || !userData || !ui.activeUserEmail) return;
+    ensureFamilyStruct(userData);
+    if (!userData.family.code || !userData.family.enabled) return;
+    try {
+      const fam = await cloudFetchFamily(userData.family.code);
+      if (!fam) return;
+      const dinners = {};
+      for (let d = 0; d < 7; d++) {
+        if (userData.weekPlan[d] && userData.weekPlan[d]['Vakarienė']) {
+          dinners[d] = userData.weekPlan[d]['Vakarienė'];
+        }
+      }
+      fam.dinners = dinners;
+      const membersMap = (fam.members && typeof fam.members === 'object') ? { ...fam.members } : {};
+      const myEmail = ui.activeUserEmail.toLowerCase();
+      membersMap[myEmail] = {
+        email: myEmail,
+        name: userData.name || myEmail.split('@')[0],
+        excluded: Array.isArray(userData.profile.excluded) ? userData.profile.excluded : [],
+        portionSize: Number(userData.family.myPortionSize || 1)
+      };
+      fam.members = membersMap;
+      await cloudSaveFamily(fam);
+    } catch (e) {
+      console.warn('Family dinners push klaida:', e);
     }
   }
 
@@ -1033,54 +1167,70 @@
         <div class="bg-white rounded-2xl p-4 shadow-sm border border-stone-100 mb-5">
           <div class="flex items-center justify-between mb-2">
             <div>
-              <div class="text-xs font-bold uppercase tracking-wider text-coral">👨‍👩‍👧‍👦 Šeimos vakarienė</div>
-              <div class="text-[11px] text-stone-500">1 bendra vakarienė, kuri tinka visiems šeimos nariams</div>
+              <div class="text-xs font-bold uppercase tracking-wider text-coral">👨‍👩‍👧‍👦 Bendra šeimos vakarienė</div>
+              <div class="text-[11px] text-stone-500">Sujunkite paskyras per kodą — 1 vakarienė visiems</div>
             </div>
-            <label class="inline-flex items-center cursor-pointer">
-              <input type="checkbox" data-action="toggle-family-mode" ${userData.family.enabled ? 'checked' : ''} class="w-5 h-5 accent-coral" />
-            </label>
           </div>
 
-          ${userData.family.enabled ? (() => {
+          ${userData.family.code ? (() => {
             const famEx = getFamilyExcluded(userData);
             const matchingDinners = DB.recipes.filter(r => r.mealType === 'Vakarienė' && !r.ingredients.some(i => famEx.includes(i.productId))).length;
             const totalPortions = getFamilyDinnerPortions(userData);
+            const myEmail = (ui.activeUserEmail || '').toLowerCase();
+            const otherMembers = (userData.family.members || []).filter(m => !m.email || m.email.toLowerCase() !== myEmail);
             return `
               <div class="mt-3 pt-3 border-t border-stone-100">
+                <div class="flex items-center justify-between bg-bg p-3 rounded-xl border border-stone-200/80 mb-3">
+                  <div>
+                    <div class="font-extrabold text-sm">${userData.family.name || 'Mūsų šeima'}</div>
+                    <div class="text-xs text-stone-500">Kvietimo kodas: <span class="font-mono font-extrabold text-coral select-all">${userData.family.code}</span></div>
+                  </div>
+                  <div class="flex gap-1.5">
+                    <button data-action="sync-family-now" class="px-2.5 py-1.5 rounded-lg bg-white border border-stone-200 text-xs font-bold">🔄</button>
+                    <button data-action="leave-family" class="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-600 text-[11px] font-bold">Palikti</button>
+                  </div>
+                </div>
+
                 <div class="flex items-center justify-between text-xs bg-orange-50/70 text-ink p-2.5 rounded-xl mb-3">
                   <span>Visai šeimai tinka: <strong class="text-coral">${matchingDinners}</strong> vakarienės</span>
                   <span>Porcijos: <strong>${totalPortions}</strong></span>
                 </div>
 
-                <div class="space-y-3 mb-3">
-                  ${userData.family.members.length === 0 ? `
-                    <p class="text-xs text-stone-400">Pridėk šeimos narius apačioje (pvz., Mama, Tėtis, Sesė) ir pažymėk, ko jie nevalgo.</p>
-                  ` : userData.family.members.map(m => `
-                    <div class="p-3 rounded-xl bg-bg border border-stone-200/80">
-                      <div class="flex items-center justify-between mb-2">
-                        <div class="font-bold text-sm">${m.name}</div>
-                        <div class="flex items-center gap-1.5">
-                          ${[0.5, 1, 1.5].map(sz => `
-                            <button data-action="set-member-portion" data-mid="${m.id}" data-val="${sz}" class="px-2 py-0.5 rounded-md text-[10px] font-bold ${Number(m.portionSize || 1) === sz ? 'bg-coral text-white' : 'bg-white border border-stone-200 text-stone-500'}">${sz}x</button>
-                          `).join('')}
-                          <button data-action="remove-family-member" data-mid="${m.id}" class="ml-1 w-6 h-6 rounded-md bg-stone-200 text-stone-600 text-xs font-bold">✕</button>
-                        </div>
-                      </div>
-                      <div class="text-[10px] text-stone-400 mb-1.5">Nevalgo (paspausk, kad pažymėtum):</div>
-                      <div class="flex flex-wrap gap-1.5">
-                        ${FAMILY_DISLIKES_OPTIONS.map(opt => {
-                          const ex = (m.excluded || []).includes(opt.id);
-                          return `<button data-action="toggle-member-exclude" data-mid="${m.id}" data-pid="${opt.id}" class="px-2 py-1 rounded-lg text-[11px] font-medium border transition ${ex ? 'bg-stone-800 text-white border-stone-800' : 'bg-white text-stone-600 border-stone-200'}">${opt.label}</button>`;
-                        }).join('')}
-                      </div>
+                <div class="p-3 rounded-xl bg-bg border border-coral/30 mb-3">
+                  <div class="flex items-center justify-between mb-2">
+                    <div class="font-bold text-sm">${userData.name} <span class="text-[10px] text-coral font-semibold">(Tu)</span></div>
+                    <div class="flex items-center gap-1">
+                      ${[0.5, 1, 1.5].map(sz => `
+                        <button data-action="set-my-family-portion" data-val="${sz}" class="px-2 py-0.5 rounded-md text-[10px] font-bold ${Number(userData.family.myPortionSize || 1) === sz ? 'bg-coral text-white' : 'bg-white border border-stone-200 text-stone-500'}">${sz}x</button>
+                      `).join('')}
                     </div>
-                  `).join('')}
+                  </div>
+                  <div class="text-[10px] text-stone-400 mb-1.5">Ko tu nevalgai (sinchronizuojama su šeima):</div>
+                  <div class="flex flex-wrap gap-1.5">
+                    ${FAMILY_DISLIKES_OPTIONS.map(opt => {
+                      const ex = (userData.profile.excluded || []).includes(opt.id);
+                      return `<button data-action="toggle-exclude" data-val="${opt.id}" class="px-2 py-1 rounded-lg text-[11px] font-medium border transition ${ex ? 'bg-stone-800 text-white border-stone-800' : 'bg-white text-stone-600 border-stone-200'}">${opt.label}</button>`;
+                    }).join('')}
+                  </div>
                 </div>
 
-                <form id="add-family-form" class="flex gap-2 mb-3">
-                  <input name="memberName" type="text" required placeholder="Vardas (pvz. Mama, Tėtis, Sesė)" class="flex-1 p-2.5 rounded-xl bg-bg border border-stone-200 text-xs outline-none focus:border-coral" />
-                  <button type="submit" class="px-3.5 py-2.5 rounded-xl bg-ink text-white text-xs font-bold whitespace-nowrap">+ Pridėti</button>
-                </form>
+                ${otherMembers.length ? `
+                  <div class="space-y-2 mb-3">
+                    ${otherMembers.map(m => `
+                      <div class="p-3 rounded-xl bg-bg border border-stone-200/80">
+                        <div class="flex items-center justify-between mb-1">
+                          <div class="font-bold text-sm">${m.name}</div>
+                          <span class="px-2 py-0.5 rounded-md bg-white border border-stone-200 text-[10px] font-bold text-stone-600">${m.portionSize || 1}x porc.</span>
+                        </div>
+                        <div class="text-[11px] text-stone-500">
+                          Nevalgo: <strong class="text-ink">${(m.excluded && m.excluded.length) ? m.excluded.map(id => DB.products[id]?.name || id).join(', ') : 'Valgo viską'}</strong>
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                ` : `
+                  <p class="text-xs text-stone-400 mb-3">Pasidalink kodu <strong class="text-ink">${userData.family.code}</strong> su šeimos nariais — kai jie prisijungs savo telefonuose, jų vardai ir pasirinkimai atsiras čia.</p>
+                `}
 
                 <button data-action="apply-family-dinners" class="w-full py-2.5 rounded-xl bg-coral text-white text-xs font-bold shadow-sm">
                   ✨ Pritaikyti visas 7 vakarienes šeimai (${totalPortions} porc.)
@@ -1088,7 +1238,17 @@
               </div>
             `;
           })() : `
-            <p class="text-[11px] text-stone-400 mt-1">Įjunk jungiklį viršuje, kad galėtum pridėti šeimos narius ir jų nemėgstamus produktus.</p>
+            <div class="mt-3 pt-3 border-t border-stone-100 space-y-3">
+              <form id="create-family-form" class="flex gap-2">
+                <input name="familyName" type="text" required placeholder="Šeimos pavadinimas (pvz. Mūsų šeima)" class="flex-1 p-2.5 rounded-xl bg-bg border border-stone-200 text-xs outline-none focus:border-coral" />
+                <button type="submit" class="px-3.5 py-2.5 rounded-xl bg-coral text-white text-xs font-bold whitespace-nowrap">Sukurti</button>
+              </form>
+              <div class="text-center text-[11px] text-stone-400">arba prisijunk prie jau sukurtos šeimos</div>
+              <form id="join-family-form" class="flex gap-2">
+                <input name="familyCode" type="text" required placeholder="Įvesk kodą (pvz. SEIMA-4821)" class="flex-1 p-2.5 rounded-xl bg-bg border border-stone-200 text-xs uppercase outline-none focus:border-coral" />
+                <button type="submit" class="px-3.5 py-2.5 rounded-xl bg-ink text-white text-xs font-bold whitespace-nowrap">Prisijungti</button>
+              </form>
+            </div>
           `}
         </div>
 
@@ -1375,22 +1535,73 @@
 
   // ---------- EVENTS ----------
   document.addEventListener('submit', async (e) => {
-    if (e.target.id === 'add-family-form') {
+    if (e.target.id === 'create-family-form') {
       e.preventDefault();
-      if (!userData) return;
+      if (!userData || !ui.activeUserEmail) return;
+      if (!hasCloudConfig()) {
+        showToast('Reikalingas Supabase ryšys!');
+        return;
+      }
       ensureFamilyStruct(userData);
       const fd = new FormData(e.target);
-      const mName = (fd.get('memberName') || '').toString().trim();
-      if (!mName) return;
-      userData.family.members.push({
-        id: 'm_' + Date.now(),
-        name: mName,
-        excluded: [],
-        portionSize: 1
-      });
-      persistUserData();
-      showToast('Pridėtas šeimos narys: ' + mName);
-      render();
+      const fName = (fd.get('familyName') || '').toString().trim() || 'Mūsų šeima';
+      const code = generateFamilyCode();
+      const myEmail = ui.activeUserEmail.toLowerCase();
+      const myMember = {
+        email: myEmail,
+        name: userData.name || myEmail.split('@')[0],
+        excluded: Array.isArray(userData.profile.excluded) ? userData.profile.excluded : [],
+        portionSize: Number(userData.family.myPortionSize || 1)
+      };
+      const dinners = {};
+      for (let d = 0; d < 7; d++) {
+        if (userData.weekPlan[d] && userData.weekPlan[d]['Vakarienė']) {
+          dinners[d] = userData.weekPlan[d]['Vakarienė'];
+        }
+      }
+      try {
+        await cloudSaveFamily({ code, name: fName, members: { [myEmail]: myMember }, dinners });
+        userData.family.enabled = true;
+        userData.family.code = code;
+        userData.family.name = fName;
+        userData.family.members = [myMember];
+        persistUserData();
+        showToast('Šeima sukurta! Kodas: ' + code);
+        render();
+      } catch (err) {
+        console.warn(err);
+        showToast('Klaida kuriant šeimą (patikrink families lentelę Supabase).');
+      }
+      return;
+    }
+    if (e.target.id === 'join-family-form') {
+      e.preventDefault();
+      if (!userData || !ui.activeUserEmail) return;
+      if (!hasCloudConfig()) {
+        showToast('Reikalingas Supabase ryšys!');
+        return;
+      }
+      ensureFamilyStruct(userData);
+      const fd = new FormData(e.target);
+      const code = (fd.get('familyCode') || '').toString().trim().toUpperCase();
+      if (!code) return;
+      try {
+        const fam = await cloudFetchFamily(code);
+        if (!fam) {
+          showToast('Šeima su kodu ' + code + ' nerasta.');
+          return;
+        }
+        userData.family.code = code;
+        userData.family.enabled = true;
+        userData.family.name = fam.name || 'Mūsų šeima';
+        await syncFamilyFromCloud(true, true);
+        persistUserData();
+        showToast('Prisijungei prie: ' + userData.family.name + '!');
+        render();
+      } catch (err) {
+        console.warn(err);
+        showToast('Nepavyko prisijungti prie šeimos.');
+      }
       return;
     }
     if (e.target.id !== 'auth-form') return;
@@ -1530,6 +1741,7 @@
       const idx = userData.profile.excluded.indexOf(id);
       if (idx >= 0) userData.profile.excluded.splice(idx, 1);
       else userData.profile.excluded.push(id);
+      if (userData.family && userData.family.code) syncFamilyFromCloud(true, true);
     }
     else if (action === 'toggle-equip') {
       const eq = el.dataset.val;
@@ -1604,10 +1816,12 @@
     else if (action === 'change-portions') {
       const entry = userData.weekPlan[ui.activeDay][el.dataset.slot];
       entry.portions = Math.max(0.5, Math.min(12, entry.portions + Number(el.dataset.delta)));
+      if (el.dataset.slot === 'Vakarienė') pushFamilyDinnersToCloud();
     }
     else if (action === 'select-swap') {
       const defPortions = (el.dataset.slot === 'Vakarienė' && userData.family && userData.family.enabled) ? getFamilyDinnerPortions(userData) : 1;
       userData.weekPlan[ui.activeDay][el.dataset.slot] = { recipeId: el.dataset.recipe, portions: defPortions, customGrams: {}, swapped: {} };
+      if (el.dataset.slot === 'Vakarienė') pushFamilyDinnersToCloud();
       ui.activeSwapModal = null;
     }
     else if (action === 'set-shop-mode') { userData.shopMode = el.dataset.val; }
@@ -1638,24 +1852,29 @@
     }
     else if (action === 'restart-onboarding') { userData.onboarded = false; userData.onboardingStep = 1; }
     else if (action === 'reset-day') { userData.dayLogs = {}; showToast('Žymėjimai išvalyti'); }
-    else if (action === 'remove-family-member') {
-      ensureFamilyStruct(userData);
-      userData.family.members = userData.family.members.filter(m => m.id !== el.dataset.mid);
+    else if (action === 'sync-family-now') {
+      syncFamilyFromCloud(true, false);
+      return;
     }
-    else if (action === 'set-member-portion') {
+    else if (action === 'leave-family') {
       ensureFamilyStruct(userData);
-      const m = userData.family.members.find(x => x.id === el.dataset.mid);
-      if (m) m.portionSize = Number(el.dataset.val);
-    }
-    else if (action === 'toggle-member-exclude') {
-      ensureFamilyStruct(userData);
-      const m = userData.family.members.find(x => x.id === el.dataset.mid);
-      if (m) {
-        if (!m.excluded) m.excluded = [];
-        const idx = m.excluded.indexOf(el.dataset.pid);
-        if (idx >= 0) m.excluded.splice(idx, 1);
-        else m.excluded.push(el.dataset.pid);
+      const oldCode = userData.family.code;
+      const myEmail = (ui.activeUserEmail || '').toLowerCase();
+      userData.family = { enabled: false, code: null, name: '', myPortionSize: 1, members: [] };
+      if (oldCode && hasCloudConfig()) {
+        cloudFetchFamily(oldCode).then(fam => {
+          if (fam && fam.members && fam.members[myEmail]) {
+            delete fam.members[myEmail];
+            return cloudSaveFamily(fam);
+          }
+        }).catch(() => {});
       }
+      showToast('Palikai šeimos grupę.');
+    }
+    else if (action === 'set-my-family-portion') {
+      ensureFamilyStruct(userData);
+      userData.family.myPortionSize = Number(el.dataset.val);
+      syncFamilyFromCloud(true, true);
     }
     else if (action === 'apply-family-dinners') {
       ensureFamilyStruct(userData);
@@ -1673,6 +1892,7 @@
             swapped: {}
           };
         }
+        pushFamilyDinnersToCloud();
         ui.activeTab = 'planas';
         showToast(`Visos 7 vakarienės pritaikytos šeimai (${famPortions} porc.)!`);
       }
@@ -1714,6 +1934,6 @@
 
   loadCurrentUser();
   render();
-  if (ui.activeUserEmail) syncCloudUserData('load');
+  if (ui.activeUserEmail) { syncCloudUserData('load').then(() => syncFamilyFromCloud(false, true)); }
   trySyncSupabasePrices();
 })();
