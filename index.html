@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="lt">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#E85D3F" />
+  <title>Mitybos Planas LT — 105 receptai ir kainos</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bg: '#F8F7F4',
+            coral: '#E85D3F',
+            coralDark: '#D14B2F',
+            ink: '#1C1917'
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif']
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body { background-color: #EFECE6; color: #1C1917; -webkit-tap-highlight-color: transparent; }
+    .app-shell { max-width: 480px; min-height: 100vh; background: #F8F7F4; margin: 0 auto; position: relative; box-shadow: 0 0 45px rgba(0,0,0,0.08); }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    input[type="range"] { accent-color: #E85D3F; }
+  </style>
+</head>
+<body class="font-sans antialiased">
+  <div id="app" class="app-shell pb-24"></div>
+
+  <script src="./config.js"></script>
+  <script src="./data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

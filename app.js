@@ -1,0 +1,1408 @@
+(function () {
+  const USERS_KEY = 'mitybos_lt_users_v3';
+  const ACTIVE_USER_KEY = 'mitybos_lt_active_user_v3';
+  const DAYS = ['Pr', 'An', 'Tr', 'Kt', 'Pn', 'Št', 'Sk'];
+
+  let DB = window.SEED_DATA;
+
+  // ---------- USER STORAGE & AUTH ----------
+  function getAllUsers() {
+    try {
+      return JSON.parse(localStorage.getItem(USERS_KEY) || '{}');
+    } catch {
+      return {};
+    }
+  }
+
+  function saveAllUsers(users) {
+    localStorage.setItem(USERS_KEY, JSON.stringify(users));
+  }
+
+  function simpleHash(str) {
+    let h = 0;
+    for (let i = 0; i < str.length; i++) {
+      h = ((h << 5) - h) + str.charCodeAt(i);
+      h |= 0;
+    }
+    return 'h_' + Math.abs(h).toString(36);
+  }
+
+  function buildDefaultWeekPlan(excludedIds = [], seedOffset = 0) {
+    const isAllowed = (r) => !r.ingredients.some(i => excludedIds.includes(i.productId));
+    const byType = (type) => {
+      const filtered = DB.recipes.filter(r => r.mealType === type && isAllowed(r));
+      return filtered.length ? filtered : DB.recipes.filter(r => r.mealType === type);
+    };
+    const bList = byType('Pusryčiai');
+    const lList = byType('Pietūs');
+    const dList = byType('Vakarienė');
+    const sList = byType('Užkandis');
+
+    const week = {};
+    for (let i = 0; i < 7; i++) {
+      week[i] = {
+        Pusryčiai: { recipeId: bList[(i + seedOffset) % bList.length].id, portions: 1, customGrams: {}, swapped: {} },
+        Pietūs:    { recipeId: lList[(i + seedOffset) % lList.length].id, portions: 1, customGrams: {}, swapped: {} },
+        Vakarienė: { recipeId: dList[(i + seedOffset) % dList.length].id, portions: 1, customGrams: {}, swapped: {} },
+        Užkandis:  { recipeId: sList[(i + seedOffset) % sList.length].id, portions: 1, customGrams: {}, swapped: {} }
+      };
+    }
+    return week;
+  }
+
+  function createEmptyUserData(name) {
+    return {
+      name: name || 'Vartotojas',
+      onboarded: false,
+      onboardingStep: 1,
+      profile: {
+        goal: 'Numesti svorio',
+        stores: ['maxima', 'lidl'],
+        hasLoyalty: true,
+        weeklyBudget: 65,
+        snacksPerDay: 1,
+        excluded: [],
+        equipment: ['Viryklė', 'Karšto oro gruzdintuvė']
+      },
+      weekPlan: buildDefaultWeekPlan([], 0),
+      dayLogs: {},
+      checkedItems: {},
+      favorites: [],
+      savedDiets: [], // [{ id, date, label, profile, weekPlan }]
+      shopMode: 'single',
+      lastSaved: new Date().toISOString()
+    };
+  }
+
+  // Runtime UI state
+  let ui = {
+    authMode: 'login', // login | register
+    authError: '',
+    activeUserEmail: localStorage.getItem(ACTIVE_USER_KEY) || null,
+    activeTab: 'planas', // planas | receptai | krepselis | akcijos | profilis
+    activeDay: 0,
+    discountStoreFilter: 'all',
+    recipeSearch: '',
+    recipeFilter: 'Visi',
+    activeRecipeModal: null,      // { mode: 'plan'|'browse', slot?, recipeId? }
+    activeIngredientModal: null,  // { slot, origProductId, currentProductId }
+    activeSwapModal: null,        // slot
+    activeDealRecipesModal: null, // productId
+    swapSearch: '',
+    swapFilter: 'Visi',
+    liveSource: 'seed',
+    toast: ''
+  };
+
+  let userData = null;
+
+  function loadCurrentUser() {
+    if (!ui.activeUserEmail) {
+      userData = null;
+      return;
+    }
+    const users = getAllUsers();
+    if (!users[ui.activeUserEmail]) {
+      ui.activeUserEmail = null;
+      localStorage.removeItem(ACTIVE_USER_KEY);
+      userData = null;
+      return;
+    }
+    userData = users[ui.activeUserEmail].data;
+    if (!userData.weekPlan) userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, 0);
+    if (!userData.savedDiets) userData.savedDiets = [];
+  }
+
+  function persistUserData() {
+    if (!ui.activeUserEmail || !userData) return;
+    userData.lastSaved = new Date().toISOString();
+    const users = getAllUsers();
+    if (users[ui.activeUserEmail]) {
+      users[ui.activeUserEmail].data = userData;
+      saveAllUsers(users);
+    }
+    syncCloudUserData('save');
+  }
+
+  function showToast(msg) {
+    ui.toast = msg;
+    render();
+    setTimeout(() => {
+      if (ui.toast === msg) {
+        ui.toast = '';
+        render();
+      }
+    }, 2400);
+  }
+
+  function saveDietSnapshot(customLabel) {
+    if (!userData) return;
+    const now = new Date();
+    const dateStr = now.toISOString().slice(0, 16).replace('T', ' ');
+    const snap = {
+      id: 'd_' + Date.now(),
+      date: dateStr,
+      label: customLabel || `${userData.profile.goal} (${userData.profile.weeklyBudget} €/sav.)`,
+      profile: structuredClone(userData.profile),
+      weekPlan: structuredClone(userData.weekPlan)
+    };
+    userData.savedDiets.unshift(snap);
+    if (userData.savedDiets.length > 15) userData.savedDiets.pop();
+    persistUserData();
+  }
+
+  // Optional Supabase Cloud Sync (prices + user_data)
+  async function syncCloudUserData(mode) {
+    const cfg = window.APP_CONFIG;
+    if (!cfg || !cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY || !ui.activeUserEmail) return;
+    const emailKey = ui.activeUserEmail;
+    try {
+      if (mode === 'save') {
+        await fetch(`${cfg.SUPABASE_URL}/rest/v1/user_data`, {
+          method: 'POST',
+          headers: {
+            apikey: cfg.SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${cfg.SUPABASE_ANON_KEY}`,
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates'
+          },
+          body: JSON.stringify({
+            user_key: emailKey,
+            payload: userData,
+            updated_at: new Date().toISOString()
+          })
+        });
+      } else if (mode === 'load') {
+        const res = await fetch(`${cfg.SUPABASE_URL}/rest/v1/user_data?user_key=eq.${encodeURIComponent(emailKey)}&select=payload`, {
+          headers: {
+            apikey: cfg.SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${cfg.SUPABASE_ANON_KEY}`
+          }
+        });
+        if (res.ok) {
+          const rows = await res.json();
+          if (rows.length && rows[0].payload) {
+            userData = rows[0].payload;
+            const users = getAllUsers();
+            if (users[emailKey]) {
+              users[emailKey].data = userData;
+              saveAllUsers(users);
+            }
+            render();
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('Cloud sync praleistas:', e);
+    }
+  }
+
+  async function trySyncSupabasePrices() {
+    const cfg = window.APP_CONFIG;
+    if (!cfg || !cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY) return;
+    try {
+      const res = await fetch(`${cfg.SUPABASE_URL}/rest/v1/store_prices?select=*`, {
+        headers: {
+          apikey: cfg.SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${cfg.SUPABASE_ANON_KEY}`
+        }
+      });
+      if (!res.ok) return;
+      const rows = await res.json();
+      if (Array.isArray(rows) && rows.length > 0) {
+        let latest = DB.lastUpdated;
+        for (const r of rows) {
+          if (DB.products[r.product_id]) {
+            DB.products[r.product_id].prices[r.store_id] = {
+              regular: Number(r.regular_price),
+              discount: r.discount_price ? Number(r.discount_price) : null,
+              loyalty: Boolean(r.loyalty_required),
+              until: r.valid_until
+            };
+            if (r.updated_at && r.updated_at > latest) latest = r.updated_at.slice(0, 16).replace('T', ' ');
+          }
+        }
+        DB.lastUpdated = latest;
+        ui.liveSource = 'supabase';
+        render();
+      }
+    } catch (e) {
+      console.warn('Supabase kainų sync praleistas:', e);
+    }
+  }
+
+  // ---------- HELPERS ----------
+  function fmtEur(val) {
+    return val.toFixed(2).replace('.', ',') + ' €';
+  }
+
+  function getStoreById(id) {
+    return DB.stores.find(s => s.id === id) || DB.stores[0];
+  }
+
+  function getEffectivePrice(priceObj, useLoyalty) {
+    if (!priceObj) return { price: 0, isDiscount: false, percent: 0, regular: 0 };
+    const canDiscount = priceObj.discount !== null && (!priceObj.loyalty || useLoyalty);
+    const finalPrice = canDiscount ? priceObj.discount : priceObj.regular;
+    const pct = canDiscount ? Math.round((1 - priceObj.discount / priceObj.regular) * 100) : 0;
+    return {
+      price: finalPrice,
+      regular: priceObj.regular,
+      isDiscount: canDiscount,
+      percent: pct,
+      loyalty: priceObj.loyalty,
+      until: priceObj.until
+    };
+  }
+
+  function getBestPriceForProduct(productId, allowedStores) {
+    const prod = DB.products[productId];
+    if (!prod) return { price: 0, storeId: 'maxima', isDiscount: false, percent: 0 };
+    const storesToCheck = (allowedStores && allowedStores.length) ? allowedStores : DB.stores.map(s => s.id);
+    let best = null;
+    for (const sid of storesToCheck) {
+      const pObj = prod.prices[sid];
+      if (!pObj) continue;
+      const eff = getEffectivePrice(pObj, userData ? userData.profile.hasLoyalty : true);
+      if (!best || eff.price < best.price) {
+        best = { ...eff, storeId: sid };
+      }
+    }
+    return best || { price: 0, storeId: storesToCheck[0], isDiscount: false, percent: 0 };
+  }
+
+  function getActiveSlots() {
+    const slots = ['Pusryčiai', 'Pietūs', 'Vakarienė'];
+    if (userData.profile.snacksPerDay >= 1) slots.push('Užkandis');
+    return slots;
+  }
+
+  function calcRecipeMetricsByObj(recipe, portions = 1, customGrams = {}, swapped = {}) {
+    let kcal = 0, protein = 0, carbs = 0, fat = 0, cost = 0, discountCount = 0;
+    const items = [];
+    const stores = userData ? userData.profile.stores : ['maxima', 'lidl'];
+
+    for (const ing of recipe.ingredients) {
+      const effectivePid = (swapped && swapped[ing.productId]) ? swapped[ing.productId] : ing.productId;
+      const prod = DB.products[effectivePid];
+      if (!prod) continue;
+      const baseGrams = (customGrams && customGrams[ing.productId] !== undefined)
+        ? customGrams[ing.productId]
+        : ing.grams;
+      const grams = Math.round(baseGrams * portions);
+      if (grams <= 0) continue;
+
+      const factor = grams / 100;
+      kcal += prod.kcal * factor;
+      protein += prod.protein * factor;
+      carbs += prod.carbs * factor;
+      fat += prod.fat * factor;
+
+      const best = getBestPriceForProduct(effectivePid, stores);
+      const itemCost = (grams / 1000) * best.price;
+      cost += itemCost;
+      if (best.isDiscount) discountCount++;
+
+      items.push({
+        origProductId: ing.productId,
+        productId: effectivePid,
+        name: prod.name,
+        baseGrams,
+        grams,
+        cost: itemCost,
+        best
+      });
+    }
+
+    return {
+      recipe,
+      portions,
+      kcal: Math.round(kcal),
+      protein: Math.round(protein),
+      carbs: Math.round(carbs),
+      fat: Math.round(fat),
+      cost,
+      discountCount,
+      items
+    };
+  }
+
+  function calcPlanSlotMetrics(dayIdx, slot) {
+    const entry = userData.weekPlan[dayIdx][slot];
+    const recipe = DB.recipes.find(r => r.id === entry.recipeId) || DB.recipes[0];
+    return calcRecipeMetricsByObj(recipe, entry.portions, entry.customGrams, entry.swapped);
+  }
+
+  // ---------- AUTH SCREEN ----------
+  function renderAuthScreen() {
+    const existingUsers = Object.entries(getAllUsers());
+    const isReg = ui.authMode === 'register';
+
+    return `
+      <div class="p-6 min-h-screen flex flex-col justify-center">
+        <div class="text-center mb-6">
+          <div class="w-16 h-16 rounded-2xl bg-coral text-white flex items-center justify-center text-3xl mx-auto mb-3 shadow-md">🍽️</div>
+          <h1 class="text-2xl font-extrabold">Mitybos Planas LT</h1>
+          <p class="text-stone-500 text-sm mt-1">105 receptai • Lietuvos parduotuvių kainos • Išsaugomos dietos</p>
+        </div>
+
+        <div class="bg-white rounded-3xl p-5 shadow-sm border border-stone-100 mb-5">
+          <div class="grid grid-cols-2 gap-2 bg-stone-100 p-1 rounded-xl mb-4">
+            <button data-action="set-auth-mode" data-val="login" class="py-2 rounded-lg text-xs font-bold transition ${!isReg ? 'bg-white text-ink shadow-sm' : 'text-stone-500'}">Prisijungti</button>
+            <button data-action="set-auth-mode" data-val="register" class="py-2 rounded-lg text-xs font-bold transition ${isReg ? 'bg-white text-ink shadow-sm' : 'text-stone-500'}">Registruotis</button>
+          </div>
+
+          <form id="auth-form" class="space-y-3">
+            ${isReg ? `
+              <div>
+                <label class="text-xs font-semibold text-stone-500 block mb-1">Tavo vardas</label>
+                <input name="name" type="text" required placeholder="pvz. Vykintas" class="w-full p-3 rounded-xl bg-bg border border-stone-200 text-sm outline-none focus:border-coral" />
+              </div>
+            ` : ''}
+            <div>
+              <label class="text-xs font-semibold text-stone-500 block mb-1">El. paštas arba vartotojo vardas</label>
+              <input name="email" type="text" required placeholder="pvz. vardas@email.lt" class="w-full p-3 rounded-xl bg-bg border border-stone-200 text-sm outline-none focus:border-coral" />
+            </div>
+            <div>
+              <label class="text-xs font-semibold text-stone-500 block mb-1">Slaptažodis</label>
+              <input name="password" type="password" required minlength="3" placeholder="••••••" class="w-full p-3 rounded-xl bg-bg border border-stone-200 text-sm outline-none focus:border-coral" />
+            </div>
+            ${ui.authError ? `<div class="text-xs font-semibold text-red-600 bg-red-50 p-2.5 rounded-xl">${ui.authError}</div>` : ''}
+            <button type="submit" class="w-full py-3.5 rounded-2xl bg-coral hover:bg-coralDark text-white font-bold text-sm shadow-sm transition">
+              ${isReg ? 'Sukurti paskyrą ir pradėti →' : 'Prisijungti →'}
+            </button>
+          </form>
+        </div>
+
+        ${existingUsers.length ? `
+          <div class="bg-white rounded-2xl p-4 border border-stone-100">
+            <div class="text-xs font-bold uppercase tracking-wider text-stone-400 mb-2.5">Išsaugotos paskyros šiame įrenginyje</div>
+            <div class="space-y-2">
+              ${existingUsers.map(([email, u]) => `
+                <button data-action="quick-login" data-email="${email}" class="w-full p-3 rounded-xl bg-bg hover:bg-orange-50/70 border border-stone-200/70 flex items-center justify-between text-left transition">
+                  <div>
+                    <div class="font-bold text-sm">${u.data.name}</div>
+                    <div class="text-[11px] text-stone-500">${email} • ${u.data.profile.goal} (${u.data.profile.weeklyBudget} €)</div>
+                  </div>
+                  <span class="text-xs font-bold text-coral">Atidaryti →</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  // ---------- ONBOARDING ----------
+  function renderOnboarding() {
+    const step = userData.onboardingStep;
+    const totalSteps = 6;
+    const pct = Math.round((step / totalSteps) * 100);
+    const p = userData.profile;
+
+    let body = '';
+    if (step === 1) {
+      const goals = [
+        { id: 'Numesti svorio', desc: 'Subalansuotas kalorijų deficitas ir sotūs patiekalai', emoji: '🔥' },
+        { id: 'Išlaikyti svorį', desc: 'Stabilus energijos lygis ir taupus meniu', emoji: '⚖️' },
+        { id: 'Priaugti raumenų', desc: 'Daugiau baltymų ir kokybiškų angliavandenių', emoji: '💪' }
+      ];
+      body = `
+        <h1 class="text-2xl font-bold mb-2">Labas, ${userData.name}! Koks tavo tikslas?</h1>
+        <p class="text-stone-500 text-sm mb-6">Tavo pasirinkimai bus automatiškai išsaugoti paskyroje.</p>
+        <div class="space-y-3">
+          ${goals.map(g => `
+            <button data-action="set-goal" data-val="${g.id}" class="w-full text-left p-4 rounded-2xl border-2 transition flex items-center gap-4 ${p.goal === g.id ? 'border-coral bg-orange-50/60' : 'border-stone-200 bg-white'}">
+              <span class="text-2xl">${g.emoji}</span>
+              <div>
+                <div class="font-semibold">${g.id}</div>
+                <div class="text-xs text-stone-500">${g.desc}</div>
+              </div>
+            </button>
+          `).join('')}
+        </div>
+      `;
+    } else if (step === 2) {
+      body = `
+        <h1 class="text-2xl font-bold mb-2">Kur dažniausiai apsiperki?</h1>
+        <p class="text-stone-500 text-sm mb-5">Sekame pasirinktų tinklų kainas ir savaitės akcijas.</p>
+        <div class="grid grid-cols-2 gap-3 mb-5">
+          ${DB.stores.map(s => {
+            const active = p.stores.includes(s.id);
+            return `
+              <button data-action="toggle-store" data-val="${s.id}" class="p-4 rounded-2xl border-2 text-left transition ${active ? 'border-coral bg-white shadow-sm' : 'border-stone-200 bg-white/70 opacity-75'}">
+                <div class="flex items-center justify-between mb-1">
+                  <span class="font-bold text-base" style="color:${s.color}">${s.name}</span>
+                  <span class="w-5 h-5 rounded-full flex items-center justify-center text-xs ${active ? 'bg-coral text-white' : 'bg-stone-200'}">${active ? '✓' : ''}</span>
+                </div>
+                <div class="text-xs text-stone-500">${s.loyalty}</div>
+              </button>
+            `;
+          }).join('')}
+        </div>
+        <label class="flex items-center justify-between p-4 bg-white rounded-2xl border border-stone-200 cursor-pointer">
+          <div>
+            <div class="font-semibold text-sm">Turiu lojalumo korteles</div>
+            <div class="text-xs text-stone-500">AČIŪ, Lidl Plus, IKI, Mano Rimi nuolaidos</div>
+          </div>
+          <input type="checkbox" data-action="toggle-loyalty" ${p.hasLoyalty ? 'checked' : ''} class="w-5 h-5 accent-coral" />
+        </label>
+      `;
+    } else if (step === 3) {
+      const tier = p.weeklyBudget <= 50 ? 'Taupus planas' : p.weeklyBudget <= 85 ? 'Standartinis planas' : 'Įvairus planas';
+      const perMeal = (p.weeklyBudget / 21).toFixed(2).replace('.', ',');
+      body = `
+        <h1 class="text-2xl font-bold mb-2">Savaitės maisto biudžetas</h1>
+        <p class="text-stone-500 text-sm mb-6">Parinksime receptus, kad tilptum į savo biudžetą.</p>
+        <div class="bg-white rounded-2xl p-6 shadow-sm border border-stone-100 text-center mb-6">
+          <div class="text-4xl font-extrabold text-coral mb-1">${p.weeklyBudget} € <span class="text-base font-normal text-stone-400">/ sav.</span></div>
+          <div class="inline-block px-3 py-1 rounded-full bg-orange-50 text-coral text-xs font-semibold mb-4">${tier}</div>
+          <input type="range" min="35" max="150" step="5" value="${p.weeklyBudget}" data-action="set-budget" class="w-full h-2 bg-stone-200 rounded-lg cursor-pointer" />
+          <div class="flex justify-between text-xs text-stone-400 mt-2">
+            <span>35 €</span><span>90 €</span><span>150 €</span>
+          </div>
+          <div class="mt-4 pt-4 border-t border-stone-100 text-xs text-stone-500">
+            Vidutiniškai apie <strong class="text-ink">${perMeal} €</strong> vienam patiekalui
+          </div>
+        </div>
+      `;
+    } else if (step === 4) {
+      const commonDislikes = [
+        { id: 'salmon', label: '🐟 Lašiša' },
+        { id: 'tuna', label: '🐟 Tunas' },
+        { id: 'cod', label: '🐟 Menkė' },
+        { id: 'cottage_cheese', label: '🧀 Varškė' },
+        { id: 'pork_loin', label: '🥩 Kiauliena' },
+        { id: 'mushrooms', label: '🍄 Pievagrybiai' },
+        { id: 'broccoli', label: '🥦 Brokoliai' },
+        { id: 'spinach', label: '🥬 Špinatai' },
+        { id: 'beans', label: '🫘 Pupelės' },
+        { id: 'tofu', label: '⬜ Tofu' },
+        { id: 'nuts', label: '🥜 Riešutai' },
+        { id: 'cheese', label: '🧀 Sūris' }
+      ];
+      body = `
+        <h1 class="text-2xl font-bold mb-2">Kokių produktų nevalgai?</h1>
+        <p class="text-stone-500 text-sm mb-5">Pažymėtų produktų neįtrauksime į tavo 7 dienų planą.</p>
+        <div class="flex flex-wrap gap-2">
+          ${commonDislikes.map(d => {
+            const ex = p.excluded.includes(d.id);
+            return `<button data-action="toggle-exclude" data-val="${d.id}" class="px-3.5 py-2.5 rounded-xl text-sm font-medium border transition ${ex ? 'bg-stone-800 text-white border-stone-800' : 'bg-white text-stone-700 border-stone-200'}">${d.label}</button>`;
+          }).join('')}
+        </div>
+      `;
+    } else if (step === 5) {
+      const equipList = ['Viryklė', 'Orkaitė', 'Karšto oro gruzdintuvė', 'Trintuvas', 'Mikrobangų krosnelė'];
+      body = `
+        <h1 class="text-2xl font-bold mb-2">Virtuvės įranga ir užkandžiai</h1>
+        <p class="text-stone-500 text-sm mb-5">Pažymėk, ką turi virtuvėje.</p>
+        <div class="flex flex-wrap gap-2 mb-6">
+          ${equipList.map(eq => {
+            const active = p.equipment.includes(eq);
+            return `<button data-action="toggle-equip" data-val="${eq}" class="px-4 py-2.5 rounded-xl text-sm font-medium border transition ${active ? 'bg-coral text-white border-coral' : 'bg-white text-stone-700 border-stone-200'}">${eq}</button>`;
+          }).join('')}
+        </div>
+        <div class="font-semibold text-sm mb-3">Užkandžiai per dieną</div>
+        <div class="grid grid-cols-2 gap-3">
+          ${[0, 1].map(n => `
+            <button data-action="set-snacks" data-val="${n}" class="p-3.5 rounded-2xl border-2 text-sm font-semibold ${p.snacksPerDay === n ? 'border-coral bg-orange-50/60 text-coral' : 'border-stone-200 bg-white'}">
+              ${n === 0 ? 'Be užkandžių' : '1 užkandis'}
+            </button>
+          `).join('')}
+        </div>
+      `;
+    } else if (step === 6) {
+      const targetKcal = p.goal === 'Numesti svorio' ? 2100 : p.goal === 'Priaugti raumenų' ? 2750 : 2400;
+      const targetProt = p.goal === 'Priaugti raumenų' ? 165 : 145;
+      body = `
+        <div class="text-center mb-6">
+          <div class="w-16 h-16 rounded-full bg-orange-100 text-coral flex items-center justify-center text-3xl mx-auto mb-3">✨</div>
+          <h1 class="text-2xl font-bold">Tavo 7 dienų planas paruoštas!</h1>
+          <p class="text-stone-500 text-sm mt-1">Atrenkama iš 105 receptų bazės</p>
+        </div>
+        <div class="bg-white rounded-2xl p-5 shadow-sm border border-stone-100 space-y-3 text-sm">
+          <div class="flex justify-between py-2 border-b border-stone-100"><span class="text-stone-500">Vartotojas</span><span class="font-semibold">${userData.name}</span></div>
+          <div class="flex justify-between py-2 border-b border-stone-100"><span class="text-stone-500">Tikslas</span><span class="font-semibold">${p.goal}</span></div>
+          <div class="flex justify-between py-2 border-b border-stone-100"><span class="text-stone-500">Dienos tikslas</span><span class="font-semibold">${targetKcal} kcal • ${targetProt}g baltymų</span></div>
+          <div class="flex justify-between py-2 border-b border-stone-100"><span class="text-stone-500">Savaitės biudžetas</span><span class="font-semibold">${p.weeklyBudget} €</span></div>
+          <div class="flex justify-between py-2 border-b border-stone-100"><span class="text-stone-500">Parduotuvės</span><span class="font-semibold">${p.stores.map(id => getStoreById(id).name).join(', ')}</span></div>
+          <div class="flex justify-between py-2 text-emerald-700 font-semibold"><span>Sutaupoma su akcijomis</span><span>~15,80 € / sav.</span></div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="p-5 min-h-screen flex flex-col justify-between">
+        <div>
+          <div class="flex items-center gap-3 mb-6">
+            ${step > 1 ? `<button data-action="prev-step" class="w-9 h-9 rounded-full bg-white border border-stone-200 flex items-center justify-center text-sm font-bold">←</button>` : '<div class="w-9"></div>'}
+            <div class="flex-1 h-2 bg-stone-200 rounded-full overflow-hidden">
+              <div class="h-full bg-coral transition-all duration-300" style="width:${pct}%"></div>
+            </div>
+            <div class="text-xs font-semibold text-stone-400 w-9 text-right">${step}/${totalSteps}</div>
+          </div>
+          ${body}
+        </div>
+        <div class="pt-6">
+          <button data-action="${step === totalSteps ? 'finish-onboarding' : 'next-step'}" class="w-full py-4 rounded-2xl bg-coral hover:bg-coralDark text-white font-bold text-base shadow-md transition">
+            ${step === totalSteps ? 'Išsaugoti ir atidaryti planą →' : 'Tęsti'}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  // ---------- PLANAS TAB ----------
+  function renderPlanTab() {
+    const dayIdx = ui.activeDay;
+    const slots = getActiveSlots();
+    const metricsList = slots.map(slot => ({ slot, ...calcPlanSlotMetrics(dayIdx, slot) }));
+    const totalKcal = metricsList.reduce((s, m) => s + m.kcal, 0);
+    const totalProt = metricsList.reduce((s, m) => s + m.protein, 0);
+    const totalCost = metricsList.reduce((s, m) => s + m.cost, 0);
+
+    const eatenKcal = metricsList.reduce((s, m) => s + (userData.dayLogs[`${dayIdx}_${m.slot}`] === 'ate' ? m.kcal : 0), 0);
+    const eatenProt = metricsList.reduce((s, m) => s + (userData.dayLogs[`${dayIdx}_${m.slot}`] === 'ate' ? m.protein : 0), 0);
+    const kcalPct = Math.min(100, Math.round((eatenKcal / (totalKcal || 1)) * 100));
+
+    return `
+      <div class="p-4">
+        <div class="flex items-center justify-between mb-3">
+          <div>
+            <div class="text-xs font-semibold uppercase tracking-wider text-coral">Labas, ${userData.name}</div>
+            <h1 class="text-2xl font-extrabold">Tavo planas</h1>
+          </div>
+          <div class="text-right">
+            <div class="text-xs text-stone-500">Dienos kaina</div>
+            <div class="text-lg font-extrabold text-emerald-700">${fmtEur(totalCost)}</div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-7 gap-1.5 mb-4">
+          ${DAYS.map((d, idx) => `
+            <button data-action="set-day" data-val="${idx}" class="py-2 rounded-xl text-xs font-bold transition ${dayIdx === idx ? 'bg-coral text-white shadow-sm' : 'bg-white text-stone-500 border border-stone-100'}">
+              ${d}
+            </button>
+          `).join('')}
+        </div>
+
+        <div class="bg-white rounded-2xl p-4 shadow-sm border border-stone-100 mb-5">
+          <div class="flex justify-between text-xs font-semibold mb-1.5">
+            <span>Suvalgyta: ${eatenKcal} / ${totalKcal} kcal</span>
+            <span class="text-coral">${eatenProt} / ${totalProt}g baltymų</span>
+          </div>
+          <div class="h-2.5 bg-stone-100 rounded-full overflow-hidden">
+            <div class="h-full bg-coral rounded-full transition-all" style="width:${kcalPct}%"></div>
+          </div>
+          <div class="text-[11px] text-stone-400 mt-2 flex justify-between">
+            <span>✓ Automatiškai išsaugota</span>
+            <span>${ui.liveSource === 'supabase' ? '🟢 Live DB' : '⚡ 105 receptai'}</span>
+          </div>
+        </div>
+
+        <div class="space-y-4">
+          ${metricsList.map(m => {
+            const log = userData.dayLogs[`${dayIdx}_${m.slot}`];
+            const isFav = userData.favorites.includes(m.recipe.id);
+            return `
+              <div class="bg-white rounded-2xl overflow-hidden shadow-sm border ${log === 'ate' ? 'border-emerald-300' : 'border-stone-100'}">
+                <div class="relative h-40 cursor-pointer" data-action="open-plan-recipe" data-slot="${m.slot}">
+                  <img src="${m.recipe.image}" alt="${m.recipe.title}" class="w-full h-full object-cover" />
+                  <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent"></div>
+                  <div class="absolute top-3 left-3 flex gap-1.5">
+                    <span class="px-2.5 py-1 rounded-full bg-white/95 text-ink text-xs font-bold">${m.slot}</span>
+                    ${m.discountCount > 0 ? `<span class="px-2.5 py-1 rounded-full bg-coral text-white text-xs font-bold">🔥 ${m.discountCount} su akcija</span>` : ''}
+                  </div>
+                  <div class="absolute top-3 right-3 flex items-center gap-1.5">
+                    <span class="px-2.5 py-1 rounded-full bg-black/65 text-white text-xs font-semibold">~${fmtEur(m.cost)}</span>
+                    <button data-action="toggle-fav" data-recipe="${m.recipe.id}" class="w-7 h-7 rounded-full bg-black/55 text-white flex items-center justify-center text-xs">${isFav ? '❤️' : '🤍'}</button>
+                  </div>
+                  <div class="absolute bottom-3 left-3 right-3 text-white">
+                    <div class="font-bold text-base leading-snug">${m.recipe.title}</div>
+                    <div class="text-xs text-white/85 mt-0.5">⏱ ${m.recipe.prepTime} min. • ${m.kcal} kcal • B: ${m.protein}g • A: ${m.carbs}g • R: ${m.fat}g</div>
+                  </div>
+                </div>
+                <div class="p-3 grid grid-cols-3 gap-2">
+                  <button data-action="log-meal" data-slot="${m.slot}" data-status="ate" class="py-2 rounded-xl text-xs font-bold transition ${log === 'ate' ? 'bg-emerald-600 text-white' : 'bg-coral text-white'}">
+                    ${log === 'ate' ? '✓ Suvalgyta' : 'Suvalgiau'}
+                  </button>
+                  <button data-action="log-meal" data-slot="${m.slot}" data-status="skipped" class="py-2 rounded-xl text-xs font-bold transition ${log === 'skipped' ? 'bg-stone-800 text-white' : 'bg-stone-100 text-stone-700'}">
+                    Praleidau
+                  </button>
+                  <button data-action="open-swap" data-slot="${m.slot}" class="py-2 rounded-xl text-xs font-bold border border-stone-200 text-stone-700 bg-white">
+                    Keisti
+                  </button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  // ---------- RECEPTAI TAB (Browse all 105 recipes) ----------
+  function renderRecipesTab() {
+    const q = ui.recipeSearch.toLowerCase();
+    const filters = ['Visi', 'Mėgstamiausi', 'Pusryčiai', 'Pietūs', 'Vakarienė', 'Užkandis', 'Daug baltymų', 'Taupu', 'Greita', 'Karšto oro gruzdintuvė', 'Vegetariška', 'Veganiška'];
+
+    const list = DB.recipes.filter(r => {
+      if (q && !r.title.toLowerCase().includes(q)) return false;
+      if (ui.recipeFilter === 'Mėgstamiausi') return userData.favorites.includes(r.id);
+      if (['Pusryčiai', 'Pietūs', 'Vakarienė', 'Užkandis'].includes(ui.recipeFilter)) return r.mealType === ui.recipeFilter;
+      if (ui.recipeFilter !== 'Visi') return r.tags.includes(ui.recipeFilter);
+      return true;
+    });
+
+    return `
+      <div class="p-4">
+        <div class="flex items-center justify-between mb-3">
+          <div>
+            <h1 class="text-2xl font-extrabold">Receptų knyga</h1>
+            <p class="text-xs text-stone-500">Rodoma ${list.length} iš ${DB.recipes.length} receptų</p>
+          </div>
+        </div>
+
+        <input type="text" placeholder="Ieškoti iš 105 receptų..." value="${ui.recipeSearch}" data-action="recipe-search" class="w-full p-3.5 rounded-2xl bg-white border border-stone-200 text-sm mb-3 outline-none focus:border-coral shadow-sm" />
+
+        <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-3 mb-2">
+          ${filters.map(f => `
+            <button data-action="set-recipe-filter" data-val="${f}" class="px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${ui.recipeFilter === f ? 'bg-coral text-white' : 'bg-white border border-stone-200 text-stone-600'}">${f}</button>
+          `).join('')}
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          ${list.map(r => {
+            const m = calcRecipeMetricsByObj(r, 1);
+            const isFav = userData.favorites.includes(r.id);
+            return `
+              <div data-action="open-browse-recipe" data-recipe="${r.id}" class="bg-white rounded-2xl overflow-hidden border border-stone-100 shadow-sm cursor-pointer flex flex-col justify-between">
+                <div>
+                  <div class="relative h-28">
+                    <img src="${r.image}" alt="${r.title}" class="w-full h-full object-cover" loading="lazy" />
+                    <span class="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-white/90 text-[10px] font-bold">${r.mealType}</span>
+                    <button data-action="toggle-fav" data-recipe="${r.id}" class="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/50 text-white text-[11px] flex items-center justify-center">${isFav ? '❤️' : '🤍'}</button>
+                  </div>
+                  <div class="p-2.5">
+                    <div class="text-xs font-bold leading-snug line-clamp-2 mb-1">${r.title}</div>
+                    <div class="text-[11px] text-stone-500">${m.kcal} kcal • B: ${m.protein}g</div>
+                  </div>
+                </div>
+                <div class="px-2.5 pb-2.5 flex items-center justify-between text-[11px]">
+                  <span class="text-stone-400">⏱ ${r.prepTime} min.</span>
+                  <span class="font-bold text-emerald-700">${fmtEur(m.cost)}</span>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  // ---------- KREPŠELIS TAB ----------
+  function renderCartTab() {
+    const slots = getActiveSlots();
+    const totals = {};
+    for (let d = 0; d < 7; d++) {
+      for (const slot of slots) {
+        const m = calcPlanSlotMetrics(d, slot);
+        for (const item of m.items) {
+          totals[item.productId] = (totals[item.productId] || 0) + item.grams;
+        }
+      }
+    }
+
+    const userStores = userData.profile.stores.length ? userData.profile.stores : DB.stores.map(s => s.id);
+    const storeTotals = userStores.map(sid => {
+      let sum = 0;
+      for (const [pid, g] of Object.entries(totals)) {
+        const prod = DB.products[pid];
+        if (!prod || !prod.prices[sid]) continue;
+        const eff = getEffectivePrice(prod.prices[sid], userData.profile.hasLoyalty);
+        sum += (g / 1000) * eff.price;
+      }
+      return { store: getStoreById(sid), total: sum };
+    }).sort((a, b) => a.total - b.total);
+
+    const cheapestStore = storeTotals[0];
+    let splitTotal = 0;
+    const grouped = {};
+
+    for (const [pid, g] of Object.entries(totals)) {
+      const prod = DB.products[pid];
+      if (!prod) continue;
+      const best = userData.shopMode === 'split'
+        ? getBestPriceForProduct(pid, userStores)
+        : { ...getEffectivePrice(prod.prices[cheapestStore.store.id], userData.profile.hasLoyalty), storeId: cheapestStore.store.id };
+      const cost = (g / 1000) * best.price;
+      splitTotal += cost;
+      if (!grouped[prod.category]) grouped[prod.category] = [];
+      grouped[prod.category].push({ pid, prod, grams: g, cost, best });
+    }
+
+    const budgetDiff = userData.profile.weeklyBudget - (userData.shopMode === 'split' ? splitTotal : cheapestStore.total);
+
+    return `
+      <div class="p-4">
+        <div class="flex justify-between items-start mb-4">
+          <div>
+            <h1 class="text-2xl font-extrabold">Pirkinių krepšelis</h1>
+            <p class="text-xs text-stone-500">Suskaičiuota visai 7 dienų savaitei</p>
+          </div>
+          <span class="px-2.5 py-1 rounded-full text-xs font-bold ${budgetDiff >= 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}">
+            ${budgetDiff >= 0 ? 'Telpa į biudžetą' : 'Viršija ' + fmtEur(Math.abs(budgetDiff))}
+          </span>
+        </div>
+
+        <div class="bg-white rounded-2xl p-4 shadow-sm border border-stone-100 mb-4">
+          <div class="text-xs font-semibold text-stone-500 mb-2">Savaitės krepšelio palyginimas</div>
+          <div class="space-y-2 mb-3">
+            ${storeTotals.map((st, idx) => `
+              <div class="flex items-center justify-between text-sm ${idx === 0 ? 'font-bold text-emerald-700' : 'text-stone-600'}">
+                <span class="flex items-center gap-2">
+                  <span class="w-2.5 h-2.5 rounded-full" style="background:${st.store.color}"></span>
+                  ${st.store.name} ${idx === 0 ? '<span class="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">Pigiausia</span>' : ''}
+                </span>
+                <span>${fmtEur(st.total)}</span>
+              </div>
+            `).join('')}
+          </div>
+          <div class="grid grid-cols-2 gap-2 pt-3 border-t border-stone-100">
+            <button data-action="set-shop-mode" data-val="single" class="py-2 rounded-xl text-xs font-bold ${userData.shopMode === 'single' ? 'bg-coral text-white' : 'bg-stone-100 text-stone-600'}">
+              1 parduotuvė (${fmtEur(cheapestStore.total)})
+            </button>
+            <button data-action="set-shop-mode" data-val="split" class="py-2 rounded-xl text-xs font-bold ${userData.shopMode === 'split' ? 'bg-coral text-white' : 'bg-stone-100 text-stone-600'}">
+              Maks. taupymas (${fmtEur(splitTotal)})
+            </button>
+          </div>
+        </div>
+
+        <div class="space-y-4">
+          ${Object.entries(grouped).map(([cat, items]) => `
+            <div class="bg-white rounded-2xl p-4 shadow-sm border border-stone-100">
+              <div class="text-xs font-bold uppercase tracking-wider text-stone-400 mb-3">${cat}</div>
+              <div class="space-y-2.5">
+                ${items.map(it => {
+                  const checked = !!userData.checkedItems[it.pid];
+                  const st = getStoreById(it.best.storeId);
+                  const qtyLabel = it.grams >= 1000 ? (it.grams / 1000).toFixed(2).replace('.', ',') + ' ' + it.prod.unit : it.grams + ' g';
+                  return `
+                    <label class="flex items-center justify-between gap-3 cursor-pointer ${checked ? 'opacity-45 line-through' : ''}">
+                      <div class="flex items-center gap-3">
+                        <input type="checkbox" data-action="toggle-cart-item" data-val="${it.pid}" ${checked ? 'checked' : ''} class="w-4 h-4 accent-coral rounded" />
+                        <div>
+                          <div class="text-sm font-semibold">${it.prod.name}</div>
+                          <div class="text-xs text-stone-500">${qtyLabel} • <span style="color:${st.color}" class="font-semibold">${st.name}</span> ${it.best.isDiscount ? `<span class="text-coral font-bold">(-${it.best.percent}%)</span>` : ''}</div>
+                        </div>
+                      </div>
+                      <div class="text-sm font-bold whitespace-nowrap">${fmtEur(it.cost)}</div>
+                    </label>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  // ---------- AKCIJOS TAB ----------
+  function renderDiscountsTab() {
+    const deals = [];
+    for (const prod of Object.values(DB.products)) {
+      for (const [sid, pObj] of Object.entries(prod.prices)) {
+        if (pObj.discount !== null) {
+          if (ui.discountStoreFilter !== 'all' && ui.discountStoreFilter !== sid) continue;
+          const pct = Math.round((1 - pObj.discount / pObj.regular) * 100);
+          const matchingRecipes = DB.recipes.filter(r => r.ingredients.some(i => i.productId === prod.id)).length;
+          deals.push({ prod, store: getStoreById(sid), pObj, pct, matchingRecipes });
+        }
+      }
+    }
+    deals.sort((a, b) => b.pct - a.pct);
+
+    return `
+      <div class="p-4">
+        <h1 class="text-2xl font-extrabold mb-1">Savaitės akcijos</h1>
+        <p class="text-xs text-stone-500 mb-4">Geriausios nuolaidos 55 pagrindiniams produktams</p>
+
+        <div class="flex gap-2 overflow-x-auto no-scrollbar pb-3 mb-2">
+          <button data-action="filter-discount-store" data-val="all" class="px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${ui.discountStoreFilter === 'all' ? 'bg-ink text-white' : 'bg-white border border-stone-200 text-stone-600'}">Visos</button>
+          ${DB.stores.map(s => `
+            <button data-action="filter-discount-store" data-val="${s.id}" class="px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${ui.discountStoreFilter === s.id ? 'bg-coral text-white' : 'bg-white border border-stone-200 text-stone-600'}">${s.name}</button>
+          `).join('')}
+        </div>
+
+        <div class="space-y-3">
+          ${deals.map(d => `
+            <div class="bg-white rounded-2xl p-4 shadow-sm border border-stone-100">
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <div class="flex items-center gap-2 mb-1">
+                    <span class="px-2 py-0.5 rounded-md text-[11px] font-bold" style="background:${d.store.bg}; color:${d.store.color}">${d.store.name}</span>
+                    <span class="px-2 py-0.5 rounded-md bg-red-600 text-white text-[11px] font-bold">-${d.pct}%</span>
+                    ${d.pObj.loyalty ? `<span class="text-[10px] text-stone-500 font-medium">Su ${d.store.loyalty}</span>` : ''}
+                  </div>
+                  <div class="font-bold text-sm">${d.prod.name}</div>
+                  <div class="text-[11px] text-stone-400">Galioja iki ${d.pObj.until || 'savaitės pab.'} • 1 ${d.prod.unit}</div>
+                </div>
+                <div class="text-right">
+                  <div class="text-xs text-stone-400 line-through">${fmtEur(d.pObj.regular)}</div>
+                  <div class="text-lg font-extrabold text-coral">${fmtEur(d.pObj.discount)}</div>
+                </div>
+              </div>
+              ${d.matchingRecipes > 0 ? `
+                <button data-action="open-deal-recipes" data-product="${d.prod.id}" class="mt-3 w-full py-2 rounded-xl bg-orange-50 text-coral text-xs font-bold">
+                  Rodyti receptus su šiuo produktu (${d.matchingRecipes})
+                </button>
+              ` : ''}
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  // ---------- PROFILIS & SAVED DIETS HISTORY TAB ----------
+  function renderProfileTab() {
+    const p = userData.profile;
+    return `
+      <div class="p-4">
+        <div class="flex items-center justify-between mb-4">
+          <div>
+            <h1 class="text-2xl font-extrabold">${userData.name}</h1>
+            <p class="text-xs text-stone-500">${ui.activeUserEmail}</p>
+          </div>
+          <button data-action="logout" class="px-3.5 py-2 rounded-xl bg-stone-200/80 text-stone-700 text-xs font-bold">Atsijungti</button>
+        </div>
+
+        <div class="bg-white rounded-2xl p-4 shadow-sm border border-stone-100 space-y-2.5 text-sm mb-4">
+          <div class="text-xs font-bold uppercase tracking-wider text-stone-400 mb-1">Dabartinė išsaugota dieta</div>
+          <div class="flex justify-between py-1 border-b border-stone-100"><span class="text-stone-500">Tikslas</span><span class="font-bold">${p.goal}</span></div>
+          <div class="flex justify-between py-1 border-b border-stone-100"><span class="text-stone-500">Savaitės biudžetas</span><span class="font-bold">${p.weeklyBudget} €</span></div>
+          <div class="flex justify-between py-1 border-b border-stone-100"><span class="text-stone-500">Parduotuvės</span><span class="font-bold">${p.stores.map(id => getStoreById(id).name).join(', ')}</span></div>
+          <div class="flex justify-between py-1 border-b border-stone-100"><span class="text-stone-500">Lojalumo kortelės</span><span class="font-bold">${p.hasLoyalty ? 'Taip' : 'Ne'}</span></div>
+          <div class="flex justify-between py-1"><span class="text-stone-500">Nemėgstami</span><span class="font-bold text-right max-w-[60%]">${p.excluded.length ? p.excluded.map(id => DB.products[id]?.name || id).join(', ') : 'Nėra'}</span></div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5 mb-5">
+          <button data-action="save-diet-snapshot" class="py-3 rounded-2xl bg-emerald-600 text-white font-bold text-xs shadow-sm">
+            💾 Išsaugoti į istoriją
+          </button>
+          <button data-action="regenerate-week" class="py-3 rounded-2xl bg-coral text-white font-bold text-xs shadow-sm">
+            🔄 Nauja 7 d. kombinacija
+          </button>
+          <button data-action="restart-onboarding" class="py-3 rounded-2xl bg-white border border-stone-200 font-bold text-xs text-ink">
+            ✏️ Keisti anketą
+          </button>
+          <button data-action="reset-day" class="py-3 rounded-2xl bg-orange-50 text-coral font-bold text-xs">
+            🧹 Išvalyti žymėjimus
+          </button>
+        </div>
+
+        <div class="bg-white rounded-2xl p-4 shadow-sm border border-stone-100">
+          <div class="text-xs font-bold uppercase tracking-wider text-stone-400 mb-3">Ankstesni pasirinkimai ir išsaugotos dietos (${userData.savedDiets.length})</div>
+          ${userData.savedDiets.length === 0 ? `
+            <p class="text-xs text-stone-400">Dar neturi išsaugotų ankstesnių planų. Paspausk „Išsaugoti į istoriją“, kad galėtum bet kada prie jų sugrįžti.</p>
+          ` : `
+            <div class="space-y-2.5">
+              ${userData.savedDiets.map(snap => `
+                <div class="p-3 rounded-xl bg-bg border border-stone-200/70 flex items-center justify-between gap-2">
+                  <div>
+                    <div class="text-xs font-bold">${snap.label}</div>
+                    <div class="text-[11px] text-stone-500">${snap.date} • ${snap.profile.stores.map(id => getStoreById(id).name).join(', ')}</div>
+                  </div>
+                  <div class="flex gap-1.5">
+                    <button data-action="restore-snapshot" data-id="${snap.id}" class="px-2.5 py-1.5 rounded-lg bg-coral text-white text-[11px] font-bold">Atkurti</button>
+                    <button data-action="delete-snapshot" data-id="${snap.id}" class="px-2 py-1.5 rounded-lg bg-stone-200 text-stone-600 text-[11px] font-bold">✕</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      </div>
+    `;
+  }
+
+  // ---------- MODALS ----------
+  function renderRecipeModal() {
+    if (!ui.activeRecipeModal) return '';
+    const isPlan = ui.activeRecipeModal.mode === 'plan';
+    const slot = ui.activeRecipeModal.slot;
+    const m = isPlan
+      ? calcPlanSlotMetrics(ui.activeDay, slot)
+      : calcRecipeMetricsByObj(DB.recipes.find(r => r.id === ui.activeRecipeModal.recipeId), 1);
+
+    return `
+      <div class="fixed inset-0 z-50 bg-black/50 flex items-end justify-center">
+        <div class="w-full max-w-[480px] bg-bg rounded-t-3xl max-h-[90vh] overflow-y-auto p-5">
+          <div class="flex justify-between items-center mb-3">
+            <span class="text-xs font-bold uppercase text-coral">${isPlan ? `${DAYS[ui.activeDay]} • ${slot}` : m.recipe.mealType}</span>
+            <button data-action="close-modals" class="w-8 h-8 rounded-full bg-white border border-stone-200 font-bold">✕</button>
+          </div>
+          <img src="${m.recipe.image}" class="w-full h-44 object-cover rounded-2xl mb-4" />
+          <h2 class="text-xl font-extrabold mb-3">${m.recipe.title}</h2>
+
+          ${isPlan ? `
+            <div class="flex items-center justify-between bg-white p-3.5 rounded-2xl border border-stone-100 mb-4">
+              <span class="text-sm font-semibold">Porcijų skaičius</span>
+              <div class="flex items-center gap-3">
+                <button data-action="change-portions" data-slot="${slot}" data-delta="-0.5" class="w-8 h-8 rounded-full bg-stone-100 font-bold">-</button>
+                <span class="font-extrabold w-8 text-center">${m.portions}</span>
+                <button data-action="change-portions" data-slot="${slot}" data-delta="0.5" class="w-8 h-8 rounded-full bg-coral text-white font-bold">+</button>
+              </div>
+            </div>
+          ` : `
+            <button data-action="apply-deal-recipe" data-recipe="${m.recipe.id}" data-mealtype="${m.recipe.mealType}" class="w-full py-3 rounded-2xl bg-coral text-white font-bold text-sm mb-4 shadow-sm">
+              + Pridėti į ${DAYS[ui.activeDay]} (${m.recipe.mealType}) planą
+            </button>
+          `}
+
+          <div class="grid grid-cols-4 gap-2 text-center mb-5">
+            <div class="bg-white p-2.5 rounded-xl border border-stone-100"><div class="text-xs text-stone-400">Kcal</div><div class="font-extrabold text-sm">${m.kcal}</div></div>
+            <div class="bg-white p-2.5 rounded-xl border border-stone-100"><div class="text-xs text-stone-400">Baltymai</div><div class="font-extrabold text-sm">${m.protein}g</div></div>
+            <div class="bg-white p-2.5 rounded-xl border border-stone-100"><div class="text-xs text-stone-400">Angliav.</div><div class="font-extrabold text-sm">${m.carbs}g</div></div>
+            <div class="bg-white p-2.5 rounded-xl border border-stone-100"><div class="text-xs text-stone-400">Kaina</div><div class="font-extrabold text-sm text-emerald-700">${fmtEur(m.cost)}</div></div>
+          </div>
+
+          <div class="flex justify-between items-center mb-2">
+            <h3 class="font-bold text-sm">Ingredientai</h3>
+            ${isPlan ? `<span class="text-[11px] text-stone-400">Paspausk ingredientą, kad keistum</span>` : ''}
+          </div>
+          <div class="bg-white rounded-2xl p-2 border border-stone-100 divide-y divide-stone-100 mb-5">
+            ${m.items.map(it => {
+              const st = getStoreById(it.best.storeId);
+              return `
+                <button ${isPlan ? `data-action="open-ingredient" data-slot="${slot}" data-orig="${it.origProductId}" data-cur="${it.productId}"` : ''} class="w-full text-left p-2.5 flex items-center justify-between text-sm ${isPlan ? 'hover:bg-stone-50' : ''} rounded-xl transition">
+                  <div>
+                    <div class="font-semibold">${it.name} <span class="text-stone-400 font-normal">${it.grams} g</span></div>
+                    <div class="text-[11px] text-stone-500">
+                      <span style="color:${st.color}" class="font-semibold">${st.name}</span>
+                      ${it.best.isDiscount ? `<span class="ml-1 text-coral font-bold">Akcija -${it.best.percent}%</span>` : ''}
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="font-bold">${fmtEur(it.cost)}</span>
+                    ${isPlan ? '<span class="text-stone-300">›</span>' : ''}
+                  </div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <h3 class="font-bold text-sm mb-2">Gaminimo eiga</h3>
+          <ol class="space-y-2 text-sm text-stone-700 list-decimal pl-5 mb-6">
+            ${m.recipe.steps.map(st => `<li>${st}</li>`).join('')}
+          </ol>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderIngredientModal() {
+    if (!ui.activeIngredientModal) return '';
+    const { slot, origProductId, currentProductId } = ui.activeIngredientModal;
+    const entry = userData.weekPlan[ui.activeDay][slot];
+    const recipe = DB.recipes.find(r => r.id === entry.recipeId);
+    const origIng = recipe.ingredients.find(i => i.productId === origProductId);
+    const curGrams = (entry.customGrams && entry.customGrams[origProductId] !== undefined)
+      ? entry.customGrams[origProductId]
+      : (origIng ? origIng.grams : 100);
+    const prod = DB.products[currentProductId];
+    const best = getBestPriceForProduct(currentProductId, userData.profile.stores);
+
+    const alternatives = Object.values(DB.products).filter(
+      p => p.swapGroup === prod.swapGroup && p.id !== prod.id
+    ).slice(0, 6);
+
+    return `
+      <div class="fixed inset-0 z-[60] bg-black/60 flex items-end justify-center">
+        <div class="w-full max-w-[480px] bg-bg rounded-t-3xl p-5 max-h-[85vh] overflow-y-auto">
+          <div class="flex justify-between items-center mb-3">
+            <h3 class="font-extrabold text-lg">${prod.name}</h3>
+            <button data-action="close-ingredient" class="w-8 h-8 rounded-full bg-white border border-stone-200 font-bold">✕</button>
+          </div>
+
+          <div class="bg-white rounded-2xl p-4 border border-stone-100 mb-4">
+            <div class="flex justify-between text-xs text-stone-500 mb-2">
+              <span>Kiekis (1 porcijai)</span>
+              <span class="font-bold text-ink">${curGrams} g • ${Math.round(prod.kcal * curGrams / 100)} kcal • ${fmtEur((curGrams / 1000) * best.price)}</span>
+            </div>
+            <input type="range" min="0" max="${Math.max(400, curGrams * 2)}" step="10" value="${curGrams}" data-action="set-ing-grams" data-slot="${slot}" data-orig="${origProductId}" class="w-full" />
+            <div class="flex justify-between gap-2 mt-3">
+              <button data-action="remove-ing" data-slot="${slot}" data-orig="${origProductId}" class="flex-1 py-2 rounded-xl bg-stone-100 text-stone-700 text-xs font-bold">Pašalinti</button>
+              <button data-action="dislike-ing" data-slot="${slot}" data-orig="${origProductId}" data-cur="${currentProductId}" class="flex-1 py-2 rounded-xl bg-red-50 text-red-700 text-xs font-bold">Nemėgstu šio</button>
+            </div>
+          </div>
+
+          ${alternatives.length ? `
+            <div class="font-bold text-xs uppercase tracking-wider text-stone-400 mb-2">Pakeisti alternatyva</div>
+            <div class="space-y-2 mb-3">
+              ${alternatives.map(alt => {
+                const ab = getBestPriceForProduct(alt.id, userData.profile.stores);
+                const st = getStoreById(ab.storeId);
+                return `
+                  <button data-action="swap-ing" data-slot="${slot}" data-orig="${origProductId}" data-new="${alt.id}" class="w-full bg-white p-3 rounded-xl border border-stone-100 flex items-center justify-between text-left">
+                    <div>
+                      <div class="text-sm font-bold">${alt.name}</div>
+                      <div class="text-[11px] text-stone-500">${alt.kcal} kcal / 100g • B: ${alt.protein}g • <span style="color:${st.color}">${st.name}</span></div>
+                    </div>
+                    <div class="text-xs font-extrabold text-emerald-700">${fmtEur(ab.price)}/${alt.unit}</div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSwapModal() {
+    if (!ui.activeSwapModal) return '';
+    const slot = ui.activeSwapModal;
+    const q = ui.swapSearch.toLowerCase();
+    const filters = ['Visi', 'Mėgstamiausi', 'Pusryčiai', 'Pietūs', 'Vakarienė', 'Užkandis', 'Daug baltymų', 'Greita', 'Taupu', 'Karšto oro gruzdintuvė'];
+
+    const list = DB.recipes.filter(r => {
+      if (q && !r.title.toLowerCase().includes(q)) return false;
+      if (ui.swapFilter === 'Mėgstamiausi') return userData.favorites.includes(r.id);
+      if (['Pusryčiai', 'Pietūs', 'Vakarienė', 'Užkandis'].includes(ui.swapFilter)) return r.mealType === ui.swapFilter;
+      if (ui.swapFilter !== 'Visi') return r.tags.includes(ui.swapFilter);
+      return true;
+    });
+
+    return `
+      <div class="fixed inset-0 z-50 bg-black/50 flex items-end justify-center">
+        <div class="w-full max-w-[480px] bg-bg rounded-t-3xl max-h-[88vh] overflow-y-auto p-5">
+          <div class="flex justify-between items-center mb-3">
+            <h2 class="text-lg font-extrabold">Keisti: ${slot} (${DAYS[ui.activeDay]})</h2>
+            <button data-action="close-modals" class="w-8 h-8 rounded-full bg-white border border-stone-200 font-bold">✕</button>
+          </div>
+          <input type="text" placeholder="Ieškoti iš 105 receptų..." value="${ui.swapSearch}" data-action="swap-search" class="w-full p-3 rounded-xl bg-white border border-stone-200 text-sm mb-3 outline-none focus:border-coral" />
+          <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-3 mb-2">
+            ${filters.map(f => `
+              <button data-action="set-swap-filter" data-val="${f}" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${ui.swapFilter === f ? 'bg-coral text-white' : 'bg-white border border-stone-200 text-stone-600'}">${f}</button>
+            `).join('')}
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            ${list.map(r => `
+              <button data-action="select-swap" data-slot="${slot}" data-recipe="${r.id}" class="bg-white rounded-2xl overflow-hidden border border-stone-100 text-left shadow-sm">
+                <img src="${r.image}" class="w-full h-24 object-cover" loading="lazy" />
+                <div class="p-2.5">
+                  <div class="text-xs font-bold leading-snug line-clamp-2 mb-1">${r.title}</div>
+                  <div class="text-[11px] text-stone-400">⏱ ${r.prepTime} min. • ★ ${r.rating}</div>
+                </div>
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDealRecipesModal() {
+    if (!ui.activeDealRecipesModal) return '';
+    const pid = ui.activeDealRecipesModal;
+    const prod = DB.products[pid];
+    const list = DB.recipes.filter(r => r.ingredients.some(i => i.productId === pid));
+    return `
+      <div class="fixed inset-0 z-50 bg-black/50 flex items-end justify-center">
+        <div class="w-full max-w-[480px] bg-bg rounded-t-3xl max-h-[82vh] overflow-y-auto p-5">
+          <div class="flex justify-between items-center mb-3">
+            <h2 class="text-lg font-extrabold">Receptai su: ${prod.name} (${list.length})</h2>
+            <button data-action="close-modals" class="w-8 h-8 rounded-full bg-white border border-stone-200 font-bold">✕</button>
+          </div>
+          <div class="space-y-3">
+            ${list.map(r => `
+              <div class="bg-white rounded-2xl p-3 border border-stone-100 flex items-center gap-3">
+                <img src="${r.image}" class="w-16 h-16 rounded-xl object-cover" />
+                <div class="flex-1">
+                  <div class="text-xs font-bold text-coral">${r.mealType}</div>
+                  <div class="text-sm font-bold leading-snug">${r.title}</div>
+                  <div class="text-[11px] text-stone-400">⏱ ${r.prepTime} min. • ★ ${r.rating}</div>
+                </div>
+                <button data-action="apply-deal-recipe" data-recipe="${r.id}" data-mealtype="${r.mealType}" class="px-3 py-2 rounded-xl bg-coral text-white text-xs font-bold">Į planą</button>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderNav() {
+    const tabs = [
+      { id: 'planas', label: 'Planas', icon: '🍽️' },
+      { id: 'receptai', label: 'Receptai', icon: '📖' },
+      { id: 'krepselis', label: 'Krepšelis', icon: '🛒' },
+      { id: 'akcijos', label: 'Akcijos', icon: '🏷️' },
+      { id: 'profilis', label: 'Profilis', icon: '👤' }
+    ];
+    return `
+      <nav class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] bg-white/95 backdrop-blur border-t border-stone-200 grid grid-cols-5 py-2 px-1 z-40">
+        ${tabs.map(t => `
+          <button data-action="set-tab" data-val="${t.id}" class="flex flex-col items-center py-1 ${ui.activeTab === t.id ? 'text-coral font-bold' : 'text-stone-400 font-medium'}">
+            <span class="text-lg leading-none mb-1">${t.icon}</span>
+            <span class="text-[10px]">${t.label}</span>
+          </button>
+        `).join('')}
+      </nav>
+    `;
+  }
+
+  function renderToast() {
+    if (!ui.toast) return '';
+    return `<div class="fixed top-4 left-1/2 -translate-x-1/2 z-[80] bg-ink text-white text-xs font-bold px-4 py-2.5 rounded-full shadow-lg">${ui.toast}</div>`;
+  }
+
+  function render() {
+    const root = document.getElementById('app');
+    if (!ui.activeUserEmail || !userData) {
+      root.innerHTML = renderAuthScreen() + renderToast();
+      return;
+    }
+    if (!userData.onboarded) {
+      root.innerHTML = renderOnboarding() + renderToast();
+      return;
+    }
+    let content = '';
+    if (ui.activeTab === 'planas') content = renderPlanTab();
+    else if (ui.activeTab === 'receptai') content = renderRecipesTab();
+    else if (ui.activeTab === 'krepselis') content = renderCartTab();
+    else if (ui.activeTab === 'akcijos') content = renderDiscountsTab();
+    else content = renderProfileTab();
+
+    root.innerHTML = content + renderNav() + renderRecipeModal() + renderIngredientModal() + renderSwapModal() + renderDealRecipesModal() + renderToast();
+  }
+
+  // ---------- EVENTS ----------
+  document.addEventListener('submit', (e) => {
+    if (e.target.id !== 'auth-form') return;
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const email = (fd.get('email') || '').toString().trim().toLowerCase();
+    const pass = (fd.get('password') || '').toString();
+    const name = (fd.get('name') || '').toString().trim();
+    const users = getAllUsers();
+
+    if (ui.authMode === 'register') {
+      if (users[email]) {
+        ui.authError = 'Tokia paskyra jau egzistuoja. Prisijunkite!';
+        render();
+        return;
+      }
+      users[email] = {
+        passwordHash: simpleHash(pass),
+        data: createEmptyUserData(name || email.split('@')[0])
+      };
+      saveAllUsers(users);
+      ui.activeUserEmail = email;
+      localStorage.setItem(ACTIVE_USER_KEY, email);
+      ui.authError = '';
+      loadCurrentUser();
+      persistUserData();
+      showToast('Paskyra sukurta!');
+      render();
+    } else {
+      if (!users[email] || users[email].passwordHash !== simpleHash(pass)) {
+        ui.authError = 'Neteisingas el. paštas arba slaptažodis.';
+        render();
+        return;
+      }
+      ui.activeUserEmail = email;
+      localStorage.setItem(ACTIVE_USER_KEY, email);
+      ui.authError = '';
+      loadCurrentUser();
+      syncCloudUserData('load');
+      showToast('Sveikas sugrįžęs, ' + userData.name + '!');
+      render();
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-action]');
+    if (!el) return;
+    const action = el.dataset.action;
+
+    if (action === 'set-auth-mode') { ui.authMode = el.dataset.val; ui.authError = ''; render(); return; }
+    if (action === 'quick-login') {
+      ui.activeUserEmail = el.dataset.email;
+      localStorage.setItem(ACTIVE_USER_KEY, ui.activeUserEmail);
+      loadCurrentUser();
+      syncCloudUserData('load');
+      render();
+      return;
+    }
+    if (action === 'logout') {
+      ui.activeUserEmail = null;
+      userData = null;
+      localStorage.removeItem(ACTIVE_USER_KEY);
+      render();
+      return;
+    }
+
+    if (!userData) return;
+
+    if (action === 'toggle-fav') {
+      e.stopPropagation();
+      const rid = el.dataset.recipe;
+      const idx = userData.favorites.indexOf(rid);
+      if (idx >= 0) userData.favorites.splice(idx, 1);
+      else userData.favorites.push(rid);
+    }
+    else if (action === 'set-goal') { userData.profile.goal = el.dataset.val; }
+    else if (action === 'toggle-store') {
+      const id = el.dataset.val;
+      const idx = userData.profile.stores.indexOf(id);
+      if (idx >= 0 && userData.profile.stores.length > 1) userData.profile.stores.splice(idx, 1);
+      else if (idx < 0) userData.profile.stores.push(id);
+    }
+    else if (action === 'toggle-exclude') {
+      const id = el.dataset.val;
+      const idx = userData.profile.excluded.indexOf(id);
+      if (idx >= 0) userData.profile.excluded.splice(idx, 1);
+      else userData.profile.excluded.push(id);
+    }
+    else if (action === 'toggle-equip') {
+      const eq = el.dataset.val;
+      const idx = userData.profile.equipment.indexOf(eq);
+      if (idx >= 0) userData.profile.equipment.splice(idx, 1);
+      else userData.profile.equipment.push(eq);
+    }
+    else if (action === 'set-snacks') { userData.profile.snacksPerDay = Number(el.dataset.val); }
+    else if (action === 'next-step') { userData.onboardingStep = Math.min(6, userData.onboardingStep + 1); }
+    else if (action === 'prev-step') { userData.onboardingStep = Math.max(1, userData.onboardingStep - 1); }
+    else if (action === 'finish-onboarding') {
+      userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, 0);
+      userData.onboarded = true;
+      saveDietSnapshot();
+      showToast('Dieta išsaugota paskyroje!');
+    }
+    else if (action === 'set-tab') { ui.activeTab = el.dataset.val; window.scrollTo(0, 0); }
+    else if (action === 'set-day') { ui.activeDay = Number(el.dataset.val); }
+    else if (action === 'log-meal') {
+      const key = `${ui.activeDay}_${el.dataset.slot}`;
+      const st = el.dataset.status;
+      userData.dayLogs[key] = userData.dayLogs[key] === st ? null : st;
+    }
+    else if (action === 'open-plan-recipe') { ui.activeRecipeModal = { mode: 'plan', slot: el.dataset.slot }; }
+    else if (action === 'open-browse-recipe') { ui.activeRecipeModal = { mode: 'browse', recipeId: el.dataset.recipe }; }
+    else if (action === 'open-ingredient') {
+      ui.activeIngredientModal = {
+        slot: el.dataset.slot,
+        origProductId: el.dataset.orig,
+        currentProductId: el.dataset.cur
+      };
+    }
+    else if (action === 'close-ingredient') { ui.activeIngredientModal = null; }
+    else if (action === 'remove-ing') {
+      const entry = userData.weekPlan[ui.activeDay][el.dataset.slot];
+      entry.customGrams[el.dataset.orig] = 0;
+      ui.activeIngredientModal = null;
+    }
+    else if (action === 'dislike-ing') {
+      if (!userData.profile.excluded.includes(el.dataset.cur)) userData.profile.excluded.push(el.dataset.cur);
+      const entry = userData.weekPlan[ui.activeDay][el.dataset.slot];
+      entry.customGrams[el.dataset.orig] = 0;
+      ui.activeIngredientModal = null;
+    }
+    else if (action === 'swap-ing') {
+      const entry = userData.weekPlan[ui.activeDay][el.dataset.slot];
+      entry.swapped[el.dataset.orig] = el.dataset.new;
+      ui.activeIngredientModal.currentProductId = el.dataset.new;
+    }
+    else if (action === 'open-swap') {
+      ui.activeSwapModal = el.dataset.slot;
+      ui.swapSearch = '';
+      ui.swapFilter = el.dataset.slot;
+    }
+    else if (action === 'set-swap-filter') { ui.swapFilter = el.dataset.val; }
+    else if (action === 'set-recipe-filter') { ui.recipeFilter = el.dataset.val; }
+    else if (action === 'open-deal-recipes') { ui.activeDealRecipesModal = el.dataset.product; }
+    else if (action === 'apply-deal-recipe') {
+      const slot = el.dataset.mealtype;
+      userData.weekPlan[ui.activeDay][slot] = { recipeId: el.dataset.recipe, portions: 1, customGrams: {}, swapped: {} };
+      ui.activeDealRecipesModal = null;
+      ui.activeRecipeModal = null;
+      ui.activeTab = 'planas';
+      showToast('Receptas pridėtas į ' + DAYS[ui.activeDay] + ' planą!');
+    }
+    else if (action === 'close-modals') {
+      ui.activeRecipeModal = null;
+      ui.activeIngredientModal = null;
+      ui.activeSwapModal = null;
+      ui.activeDealRecipesModal = null;
+    }
+    else if (action === 'change-portions') {
+      const entry = userData.weekPlan[ui.activeDay][el.dataset.slot];
+      entry.portions = Math.max(0.5, Math.min(5, entry.portions + Number(el.dataset.delta)));
+    }
+    else if (action === 'select-swap') {
+      userData.weekPlan[ui.activeDay][el.dataset.slot] = { recipeId: el.dataset.recipe, portions: 1, customGrams: {}, swapped: {} };
+      ui.activeSwapModal = null;
+    }
+    else if (action === 'set-shop-mode') { userData.shopMode = el.dataset.val; }
+    else if (action === 'filter-discount-store') { ui.discountStoreFilter = el.dataset.val; }
+    else if (action === 'save-diet-snapshot') {
+      saveDietSnapshot();
+      showToast('Dabartinė dieta išsaugota istorijoje!');
+    }
+    else if (action === 'restore-snapshot') {
+      const snap = userData.savedDiets.find(s => s.id === el.dataset.id);
+      if (snap) {
+        userData.profile = structuredClone(snap.profile);
+        userData.weekPlan = structuredClone(snap.weekPlan);
+        ui.activeTab = 'planas';
+        showToast('Atkurta dieta: ' + snap.label);
+      }
+    }
+    else if (action === 'delete-snapshot') {
+      userData.savedDiets = userData.savedDiets.filter(s => s.id !== el.dataset.id);
+    }
+    else if (action === 'regenerate-week') {
+      const offset = Math.floor(Math.random() * 20) + 1;
+      userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, offset);
+      ui.activeTab = 'planas';
+      showToast('Sugeneruotas naujas 7 dienų planas!');
+    }
+    else if (action === 'restart-onboarding') { userData.onboarded = false; userData.onboardingStep = 1; }
+    else if (action === 'reset-day') { userData.dayLogs = {}; showToast('Žymėjimai išvalyti'); }
+    else return;
+
+    persistUserData();
+    render();
+  });
+
+  document.addEventListener('input', (e) => {
+    const el = e.target;
+    const action = el.dataset.action;
+    if (!action) return;
+    if (action === 'set-budget' && userData) { userData.profile.weeklyBudget = Number(el.value); persistUserData(); render(); }
+    else if (action === 'swap-search') { ui.swapSearch = el.value; render(); }
+    else if (action === 'recipe-search') { ui.recipeSearch = el.value; render(); }
+    else if (action === 'set-ing-grams' && userData) {
+      const entry = userData.weekPlan[ui.activeDay][el.dataset.slot];
+      entry.customGrams[el.dataset.orig] = Number(el.value);
+      persistUserData();
+      render();
+    }
+  });
+
+  document.addEventListener('change', (e) => {
+    const el = e.target;
+    const action = el.dataset.action;
+    if (!action || !userData) return;
+    if (action === 'toggle-loyalty') { userData.profile.hasLoyalty = el.checked; persistUserData(); render(); }
+    else if (action === 'toggle-cart-item') { userData.checkedItems[el.dataset.val] = el.checked; persistUserData(); render(); }
+  });
+
+  loadCurrentUser();
+  render();
+  if (ui.activeUserEmail) syncCloudUserData('load');
+  trySyncSupabasePrices();
+})();

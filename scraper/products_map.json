@@ -1,0 +1,76 @@
+[
+  {
+    "product_id": "chicken_breast",
+    "store_id": "rimi",
+    "parser": "rimi",
+    "url": "https://www.rimi.lt/e-parduotuve/lt/produktai/mesa-ir-zuvis/sviezia-paukstiena/vistiena/atvesinta-broileriu-krutineles-file-500g/p/904251",
+    "unit_multiplier": 2.0
+  },
+  {
+    "product_id": "milk",
+    "store_id": "rimi",
+    "parser": "rimi",
+    "url": "https://www.rimi.lt/e-parduotuve/lt/produktai/pieno-produktai-ir-kiausiniai/pienas/pienas/pienas-dvaro-2-5-1l/p/150008",
+    "unit_multiplier": 1.0
+  },
+  {
+    "product_id": "chicken_breast",
+    "store_id": "maxima",
+    "parser": "barbora",
+    "url": "https://www.barbora.lt/produktai/sviezia-visciuku-broileriu-krutineles-file-500-g",
+    "unit_multiplier": 2.0
+  },
+  {
+    "product_id": "milk",
+    "store_id": "maxima",
+    "parser": "barbora",
+    "url": "https://www.barbora.lt/produktai/pienas-dvaro-2-5-proc-rieb-1-l",
+    "unit_multiplier": 1.0
+  },
+  {
+    "product_id": "eggs",
+    "store_id": "maxima",
+    "parser": "barbora",
+    "url": "https://www.barbora.lt/produktai/kiausiniai-rido-m-dydis-10-vnt",
+    "unit_multiplier": 1.66
+  },
+  {
+    "product_id": "chicken_breast",
+    "store_id": "iki",
+    "parser": "iki",
+    "url": "https://www.lastmile.lt/chain/IKI/search?q=vi%C5%A1tienos%20kr%C5%ABtin%C4%97l%C4%97",
+    "unit_multiplier": 2.0
+  },
+  {
+    "product_id": "chicken_breast",
+    "store_id": "lidl",
+    "parser": "flyer_raskakcija",
+    "url": "https://www.raskakcija.lt/lidl-akcijos",
+    "keyword": "vištienos krūtinėl",
+    "unit_multiplier": 1.0
+  },
+  {
+    "product_id": "potatoes",
+    "store_id": "lidl",
+    "parser": "flyer_raskakcija",
+    "url": "https://www.raskakcija.lt/lidl-akcijos",
+    "keyword": "bulvės",
+    "unit_multiplier": 1.0
+  },
+  {
+    "product_id": "pork_loin",
+    "store_id": "norfa",
+    "parser": "flyer_raskakcija",
+    "url": "https://www.raskakcija.lt/norfa-akcijos",
+    "keyword": "kiaulienos nugarin",
+    "unit_multiplier": 1.0
+  },
+  {
+    "product_id": "milk",
+    "store_id": "norfa",
+    "parser": "flyer_raskakcija",
+    "url": "https://www.raskakcija.lt/norfa-akcijos",
+    "keyword": "pienas",
+    "unit_multiplier": 1.0
+  }
+]
