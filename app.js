@@ -4,9 +4,6 @@
   const DAYS = ['Pr', 'An', 'Tr', 'Kt', 'Pn', 'Št', 'Sk'];
 
   let DB = window.SEED_DATA;
-  if (DB && Array.isArray(DB.recipes)) {
-    DB.recipes.forEach(r => { r.image = getRecipeImage(r); });
-  }
 
   // ---------- USER STORAGE & AUTH ----------
   function getAllUsers() {
@@ -2328,6 +2325,9 @@
     else if (action === 'toggle-cart-item') { userData.checkedItems[el.dataset.val] = el.checked; persistUserData(); render(); }
   });
 
+  if (DB && Array.isArray(DB.recipes)) {
+    DB.recipes.forEach(r => { r.image = getRecipeImage(r); });
+  }
   loadCurrentUser();
   render();
   if (ui.activeUserEmail) { syncCloudUserData('load').then(() => syncFamilyFromCloud(false, true)); }
