@@ -502,98 +502,140 @@
 
   // ---------- HELPERS ----------
 
-  const PHOTO_CACHE_KEY = 'mitybos_real_photos_v1';
+  const PHOTO_CACHE_KEY = 'mitybos_wiki_dish_photos_v1';
   const LOADING_IMG = "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22800%22 height=%22440%22 viewBox=%220 0 800 440%22%3E%3Crect width=%22800%22 height=%22440%22 fill=%22%23f5f5f4%22/%3E%3C/svg%3E";
   window.__MEAL_FALLBACK = LOADING_IMG;
 
-  let REAL_PHOTO_POOLS = null;
+  let WIKI_PHOTO_CACHE = {};
 
   function loadPhotoCache() {
     try {
       const raw = localStorage.getItem(PHOTO_CACHE_KEY);
-      if (raw) REAL_PHOTO_POOLS = JSON.parse(raw);
-    } catch {}
+      if (raw) WIKI_PHOTO_CACHE = JSON.parse(raw) || {};
+    } catch {
+      WIKI_PHOTO_CACHE = {};
+    }
   }
 
-  function pickPhotoFromPool(poolName, recipeId) {
-    if (!REAL_PHOTO_POOLS) return LOADING_IMG;
-    const pool = (REAL_PHOTO_POOLS[poolName] && REAL_PHOTO_POOLS[poolName].length)
-      ? REAL_PHOTO_POOLS[poolName]
-      : (REAL_PHOTO_POOLS.chicken || REAL_PHOTO_POOLS.breakfast || []);
-    if (!pool.length) return LOADING_IMG;
-    const hash = String(recipeId || '').split('').reduce((a, c) => ((a * 31) + c.charCodeAt(0)) >>> 0, 0);
-    return pool[hash % pool.length];
+  function getWikiPageForRecipe(recipe) {
+    const t = (recipe.title || '').toLowerCase();
+
+    // Specific breakfast & porridge dishes
+    if (t.includes('aviž') || (t.includes('koš') && !t.includes('grik') && !t.includes('man'))) return 'Oatmeal';
+    if (t.includes('manų')) return 'Semolina_pudding';
+    if (t.includes('varškėč')) return 'Syrniki';
+    if (t.includes('blyn')) return 'Pancake';
+    if (t.includes('omlet')) return 'Omelette';
+    if (t.includes('kiaušinien')) return 'Scrambled_eggs';
+    if (t.includes('avokad') && (t.includes('duon') || t.includes('skrebu') || t.includes('tost') || t.includes('kiaušin'))) return 'Avocado_toast';
+    if (t.includes('kiaušin')) return 'Fried_egg';
+    if (t.includes('jogurt')) return 'Strained_yogurt';
+    if (t.includes('varšk')) return 'Cottage_cheese';
+    if (t.includes('glotnut') || t.includes('kokteil') || t.includes('smooth')) return 'Smoothie';
+
+    // Salads & soups
+    if (t.includes('cezar')) return 'Caesar_salad';
+    if (t.includes('tun') && t.includes('salot')) return 'Tuna_salad';
+    if (t.includes('graikišk') && t.includes('salot')) return 'Greek_salad';
+    if (t.includes('salot')) return 'Salad';
+    if (t.includes('vištien') && t.includes('sriub')) return 'Chicken_soup';
+    if (t.includes('lęši') && t.includes('sriub')) return 'Lentil_soup';
+    if (t.includes('pomidor') && t.includes('sriub')) return 'Tomato_soup';
+    if (t.includes('sriub')) return 'Vegetable_soup';
+
+    // Fish & seafood
+    if (t.includes('lašiš')) return 'Salmon_as_food';
+    if (t.includes('tun')) return 'Tuna_salad';
+    if (t.includes('menk') || t.includes('žuvi') || t.includes('skumbr') || t.includes('lydek')) return 'Fish_and_chips';
+    if (t.includes('krevet')) return 'Shrimp_scampi';
+
+    // Pasta, wraps, sandwiches
+    if (t.includes('bolon')) return 'Spaghetti_Bolognese';
+    if (t.includes('makaron') || t.includes('spage') || t.includes('pasta')) return 'Pasta';
+    if (t.includes('kesadil')) return 'Quesadilla';
+    if (t.includes('tortil') || t.includes('wrap') || t.includes('suktin')) return 'Wrap_(food)';
+    if (t.includes('sumušt') || t.includes('skrebu') || t.includes('tost')) return 'Sandwich';
+
+    // Meat & poultry
+    if (t.includes('balandėl')) return 'Cabbage_roll';
+    if (t.includes('kotlet') || t.includes('kukul')) return 'Meatball';
+    if (t.includes('burger') || t.includes('mėsain')) return 'Hamburger';
+    if (t.includes('pica') || t.includes('picos')) return 'Pizza';
+    if (t.includes('karis') || t.includes('kario')) return 'Curry';
+    if (t.includes('troškin')) return 'Stew';
+    if (t.includes('grik')) return 'Kasha';
+    if (t.includes('jautien') || t.includes('steik')) return 'Beefsteak';
+    if (t.includes('farš')) return 'Chili_con_carne';
+    if (t.includes('kiaulien') || t.includes('karbonad')) return 'Pork_chop';
+    if (t.includes('kalakut')) return 'Roast_turkey';
+    if (t.includes('vištien') && (t.includes('ryž') || t.includes('brokol'))) return 'Arroz_con_pollo';
+    if (t.includes('vištien') || t.includes('gruzdintuv')) return 'Roast_chicken';
+
+    // Plant-based & sides
+    if (t.includes('tofu')) return 'Tofu';
+    if (t.includes('avinžirn') || t.includes('humus')) return 'Hummus';
+    if (t.includes('pupel')) return 'Baked_beans';
+    if (t.includes('lęši')) return 'Dal';
+    if (t.includes('bulv')) return 'Baked_potato';
+    if (t.includes('ryž')) return 'Fried_rice';
+    if (t.includes('riešut') || t.includes('migdol')) return 'Trail_mix';
+    if (t.includes('banan') || t.includes('obuol') || t.includes('uog') || t.includes('vais')) return 'Fruit_salad';
+
+    // Category fallbacks
+    if (recipe.mealType === 'Pusryčiai') return 'Oatmeal';
+    if (recipe.mealType === 'Užkandis') return 'Fruit_salad';
+    if (recipe.mealType === 'Vakarienė') return 'Roast_chicken';
+    return 'Buddha_bowl';
   }
 
   function getRecipeImage(recipe) {
-    const t = (recipe.title || '').toLowerCase();
-    let poolName = 'chicken';
-    if (t.includes('salot')) poolName = 'salad';
-    else if (t.includes('sriub') || t.includes('troškin')) poolName = 'soup';
-    else if (t.includes('lašiš') || t.includes('žuvi') || t.includes('menk') || t.includes('tun')) poolName = 'seafood';
-    else if (t.includes('makaron') || t.includes('bolon') || t.includes('pasta') || t.includes('spage')) poolName = 'pasta';
-    else if (t.includes('jautien') || t.includes('farš') || t.includes('kotlet')) poolName = 'beef';
-    else if (t.includes('kiaulien')) poolName = 'pork';
-    else if (t.includes('vištien') || t.includes('kalakut') || t.includes('gruzdintuv')) poolName = 'chicken';
-    else if (t.includes('aviž') || t.includes('koš') || t.includes('kiaušin') || t.includes('omlet') || t.includes('blyn') || t.includes('avokad') || t.includes('skrebu')) poolName = 'breakfast';
-    else if (t.includes('jogurt') || t.includes('varšk') || t.includes('uog') || t.includes('banan') || t.includes('glotnut')) poolName = 'dessert';
-    else if (t.includes('tortil') || t.includes('kesadil') || t.includes('sumušt') || t.includes('wrap')) poolName = 'chicken';
-    else if (recipe.mealType === 'Pusryčiai') poolName = 'breakfast';
-    else if (recipe.mealType === 'Užkandis') poolName = 'dessert';
-    else if (recipe.mealType === 'Vakarienė') poolName = 'beef';
-    else poolName = 'vegetarian';
-
-    return pickPhotoFromPool(poolName, recipe.id);
+    const page = getWikiPageForRecipe(recipe);
+    if (WIKI_PHOTO_CACHE[page]) return WIKI_PHOTO_CACHE[page];
+    if (recipe.mealType === 'Pusryčiai' && WIKI_PHOTO_CACHE['Oatmeal']) return WIKI_PHOTO_CACHE['Oatmeal'];
+    if (recipe.mealType === 'Užkandis' && WIKI_PHOTO_CACHE['Fruit_salad']) return WIKI_PHOTO_CACHE['Fruit_salad'];
+    if (WIKI_PHOTO_CACHE['Buddha_bowl']) return WIKI_PHOTO_CACHE['Buddha_bowl'];
+    return LOADING_IMG;
   }
 
   function applyRealPhotosToRecipes() {
-    if (!DB || !Array.isArray(DB.recipes) || !REAL_PHOTO_POOLS) return;
+    if (!DB || !Array.isArray(DB.recipes)) return;
     DB.recipes.forEach(r => {
-      r.image = getRecipeImage(r);
+      const img = getRecipeImage(r);
+      if (img && img !== LOADING_IMG) r.image = img;
+      else if (!r.image || r.image.includes('1517673132405')) r.image = LOADING_IMG;
     });
   }
 
   async function hydrateRealMealPhotos() {
     loadPhotoCache();
-    if (REAL_PHOTO_POOLS && Object.keys(REAL_PHOTO_POOLS).length > 0) {
+    if (!DB || !Array.isArray(DB.recipes)) return;
+
+    const neededPages = new Set(['Oatmeal', 'Buddha_bowl', 'Roast_chicken', 'Fruit_salad']);
+    DB.recipes.forEach(r => neededPages.add(getWikiPageForRecipe(r)));
+
+    const missing = Array.from(neededPages).filter(p => !WIKI_PHOTO_CACHE[p]);
+    if (missing.length === 0) {
       applyRealPhotosToRecipes();
       render();
       return;
     }
 
-    const endpoints = {
-      breakfast: 'https://www.themealdb.com/api/json/v1/1/filter.php?c=Breakfast',
-      chicken:   'https://www.themealdb.com/api/json/v1/1/filter.php?c=Chicken',
-      beef:      'https://www.themealdb.com/api/json/v1/1/filter.php?c=Beef',
-      pork:      'https://www.themealdb.com/api/json/v1/1/filter.php?c=Pork',
-      seafood:   'https://www.themealdb.com/api/json/v1/1/filter.php?c=Seafood',
-      pasta:     'https://www.themealdb.com/api/json/v1/1/filter.php?c=Pasta',
-      vegetarian:'https://www.themealdb.com/api/json/v1/1/filter.php?c=Vegetarian',
-      dessert:   'https://www.themealdb.com/api/json/v1/1/filter.php?c=Dessert',
-      salad:     'https://www.themealdb.com/api/json/v1/1/search.php?s=salad',
-      soup:      'https://www.themealdb.com/api/json/v1/1/search.php?s=soup'
-    };
-
     try {
-      const pools = {};
-      await Promise.all(Object.entries(endpoints).map(async ([key, url]) => {
+      await Promise.all(missing.map(async (page) => {
         try {
-          const res = await fetch(url);
+          const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(page)}`);
           if (!res.ok) return;
           const json = await res.json();
-          const thumbs = (json.meals || []).map(m => m.strMealThumb).filter(Boolean);
-          if (thumbs.length) pools[key] = thumbs;
+          const url = (json.thumbnail && json.thumbnail.source) || (json.originalimage && json.originalimage.source);
+          if (url) WIKI_PHOTO_CACHE[page] = url;
         } catch {}
       }));
 
-      if (Object.keys(pools).length > 0) {
-        REAL_PHOTO_POOLS = pools;
-        try { localStorage.setItem(PHOTO_CACHE_KEY, JSON.stringify(pools)); } catch {}
-        applyRealPhotosToRecipes();
-        render();
-      }
+      try { localStorage.setItem(PHOTO_CACHE_KEY, JSON.stringify(WIKI_PHOTO_CACHE)); } catch {}
+      applyRealPhotosToRecipes();
+      render();
     } catch (e) {
-      console.warn('Real meal photos fetch failed:', e);
+      console.warn('Wiki dish photos fetch failed:', e);
     }
   }
 
@@ -2434,9 +2476,7 @@
   });
 
   loadPhotoCache();
-  if (REAL_PHOTO_POOLS) {
-    applyRealPhotosToRecipes();
-  }
+  applyRealPhotosToRecipes();
   loadCurrentUser();
   render();
   hydrateRealMealPhotos();
