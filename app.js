@@ -169,6 +169,11 @@
       onboardingStep: 1,
       profile: {
         goal: 'Numesti svorio',
+        gender: 'male',       // male | female
+        age: 20,
+        weight: 80,           // kg
+        height: 185,          // cm
+        activity: 'moderate', // sedentary | light | moderate | active | very_active
         stores: ['maxima', 'lidl'],
         hasLoyalty: true,
         weeklyBudget: 65,
@@ -225,6 +230,7 @@
     if (!userData.weekPlan) userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, 0);
     if (!userData.savedDiets) userData.savedDiets = [];
     ensureFamilyStruct(userData);
+    ensureBiometrics(userData);
   }
 
   function persistUserData() {
@@ -322,6 +328,7 @@
           if (!userData.weekPlan) userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, 0);
           if (!userData.savedDiets) userData.savedDiets = [];
     ensureFamilyStruct(userData);
+    ensureBiometrics(userData);
           users[emailKey] = {
             passwordHash: remote.passwordHash || (users[emailKey] && users[emailKey].passwordHash) || '',
             recoveryHash: remote.recoveryHash || (users[emailKey] && users[emailKey].recoveryHash) || '',
@@ -375,6 +382,7 @@
   async function syncFamilyFromCloud(pushMyProfile = false, silent = true) {
     if (!hasCloudConfig() || !userData || !ui.activeUserEmail) return;
     ensureFamilyStruct(userData);
+    ensureBiometrics(userData);
     if (!userData.family.code) return;
     try {
       const fam = await cloudFetchFamily(userData.family.code);
@@ -427,6 +435,7 @@
   async function pushFamilyDinnersToCloud() {
     if (!hasCloudConfig() || !userData || !ui.activeUserEmail) return;
     ensureFamilyStruct(userData);
+    ensureBiometrics(userData);
     if (!userData.family.code || !userData.family.enabled) return;
     try {
       const fam = await cloudFetchFamily(userData.family.code);
@@ -531,6 +540,105 @@
     const slots = ['Pusryčiai', 'Pietūs', 'Vakarienė'];
     if (userData.profile.snacksPerDay >= 1) slots.push('Užkandis');
     return slots;
+  }
+
+  function ensureBiometrics(uData) {
+    if (!uData || !uData.profile) return;
+    const p = uData.profile;
+    if (!p.gender) p.gender = 'male';
+    if (!p.age) p.age = 20;
+    if (!p.weight) p.weight = 80;
+    if (!p.height) p.height = 185;
+    if (!p.activity) p.activity = 'moderate';
+  }
+
+  function getActivityMultiplier(level) {
+    const map = {
+      sedentary: 1.2,
+      light: 1.375,
+      moderate: 1.55,
+      active: 1.725,
+      very_active: 1.9
+    };
+    return map[level] || 1.55;
+  }
+
+  function getActivityLabel(level) {
+    const map = {
+      sedentary: 'Sėdimas (be sporto)',
+      light: 'Lengvas (1–3 trenir./sav.)',
+      moderate: 'Vidutinis (3–5 trenir./sav.)',
+      active: 'Aktyvus (6–7 trenir./sav.)',
+      very_active: 'Labai aktyvus (fizinis darbas)'
+    };
+    return map[level] || 'Vidutinis (3–5 trenir./sav.)';
+  }
+
+  // Mifflin-St Jeor TDEE + Macro targets
+  function calcDailyTargets(p) {
+    const gender = p.gender || 'male';
+    const age = Number(p.age || 20);
+    const weight = Number(p.weight || 80);
+    const height = Number(p.height || 185);
+    const bmr = gender === 'female'
+      ? (10 * weight) + (6.25 * height) - (5 * age) - 161
+      : (10 * weight) + (6.25 * height) - (5 * age) + 5;
+    const tdee = bmr * getActivityMultiplier(p.activity);
+
+    let targetKcal = tdee;
+    let protPerKg = 1.8;
+    let fatPct = 0.25;
+    if (p.goal === 'Numesti svorio') {
+      targetKcal = tdee - 450;
+      protPerKg = 2.0;
+      fatPct = 0.25;
+    } else if (p.goal === 'Priaugti raumenų') {
+      targetKcal = tdee + 300;
+      protPerKg = 2.0;
+      fatPct = 0.25;
+    } else {
+      targetKcal = tdee;
+      protPerKg = 1.6;
+      fatPct = 0.28;
+    }
+    targetKcal = Math.max(1200, Math.round(targetKcal));
+    const protein = Math.round(weight * protPerKg);
+    const fat = Math.round((targetKcal * fatPct) / 9);
+    const carbs = Math.max(50, Math.round((targetKcal - protein * 4 - fat * 9) / 4));
+    return { bmr: Math.round(bmr), tdee: Math.round(tdee), kcal: targetKcal, protein, carbs, fat };
+  }
+
+  function calcMealTargets(p, slot) {
+    const daily = calcDailyTargets(p);
+    const hasSnack = Number(p.snacksPerDay || 0) >= 1;
+    const shares = hasSnack
+      ? { Pusryčiai: 0.25, Pietūs: 0.35, Vakarienė: 0.30, Užkandis: 0.10 }
+      : { Pusryčiai: 0.28, Pietūs: 0.38, Vakarienė: 0.34, Užkandis: 0 };
+    const share = shares[slot] || 0.25;
+    return {
+      kcal: Math.round(daily.kcal * share),
+      protein: Math.round(daily.protein * share),
+      carbs: Math.round(daily.carbs * share),
+      fat: Math.round(daily.fat * share)
+    };
+  }
+
+  // Build dynamic instructions with exact ingredient weights (grams)
+  function buildStepsWithWeights(recipe, items) {
+    const weightSummary = items.map(it => `${it.name} – ${it.grams} g`).join(', ');
+    const enhanced = (recipe.steps || []).map(step => {
+      let s = step;
+      for (const it of items) {
+        const lowerName = it.name.toLowerCase();
+        const firstWord = lowerName.split(' ')[0];
+        if (firstWord.length >= 4 && s.toLowerCase().includes(firstWord) && !s.includes(' g')) {
+          const rx = new RegExp(`(${firstWord}\\w*)`, 'i');
+          s = s.replace(rx, `$1 (${it.grams} g)`);
+        }
+      }
+      return s;
+    });
+    return { weightSummary, steps: enhanced };
   }
 
   function calcRecipeMetricsByObj(recipe, portions = 1, customGrams = {}, swapped = {}) {
@@ -697,19 +805,51 @@
         { id: 'Išlaikyti svorį', desc: 'Stabilus energijos lygis ir taupus meniu', emoji: '⚖️' },
         { id: 'Priaugti raumenų', desc: 'Daugiau baltymų ir kokybiškų angliavandenių', emoji: '💪' }
       ];
+      const dailyPreview = calcDailyTargets(p);
       body = `
-        <h1 class="text-2xl font-bold mb-2">Labas, ${userData.name}! Koks tavo tikslas?</h1>
-        <p class="text-stone-500 text-sm mb-6">Tavo pasirinkimai bus automatiškai išsaugoti paskyroje.</p>
-        <div class="space-y-3">
+        <h1 class="text-2xl font-bold mb-1">Labas, ${userData.name}!</h1>
+        <p class="text-stone-500 text-sm mb-4">Įvesk savo tikslą ir kūno duomenis — tiksliai apskaičiuosime dienos ir kiekvieno patiekalo normas.</p>
+        <div class="space-y-2 mb-4">
           ${goals.map(g => `
-            <button data-action="set-goal" data-val="${g.id}" class="w-full text-left p-4 rounded-2xl border-2 transition flex items-center gap-4 ${p.goal === g.id ? 'border-coral bg-orange-50/60' : 'border-stone-200 bg-white'}">
-              <span class="text-2xl">${g.emoji}</span>
+            <button data-action="set-goal" data-val="${g.id}" class="w-full text-left p-3 rounded-2xl border-2 transition flex items-center gap-3 ${p.goal === g.id ? 'border-coral bg-orange-50/60' : 'border-stone-200 bg-white'}">
+              <span class="text-xl">${g.emoji}</span>
               <div>
-                <div class="font-semibold">${g.id}</div>
-                <div class="text-xs text-stone-500">${g.desc}</div>
+                <div class="font-semibold text-sm">${g.id}</div>
+                <div class="text-[11px] text-stone-500">${g.desc}</div>
               </div>
             </button>
           `).join('')}
+        </div>
+        <div class="bg-white rounded-2xl p-4 border border-stone-200 space-y-3">
+          <div class="grid grid-cols-2 gap-2">
+            <button data-action="set-bio" data-field="gender" data-val="male" class="py-2 rounded-xl text-xs font-bold border ${p.gender === 'male' ? 'bg-coral text-white border-coral' : 'bg-bg text-stone-600 border-stone-200'}">Vyras</button>
+            <button data-action="set-bio" data-field="gender" data-val="female" class="py-2 rounded-xl text-xs font-bold border ${p.gender === 'female' ? 'bg-coral text-white border-coral' : 'bg-bg text-stone-600 border-stone-200'}">Moteris</button>
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <div>
+              <label class="text-[10px] font-bold text-stone-500 block mb-1">Amžius</label>
+              <input type="number" min="12" max="100" value="${p.age}" data-action="set-bio-input" data-field="age" class="w-full p-2 rounded-xl bg-bg border border-stone-200 text-xs font-bold" />
+            </div>
+            <div>
+              <label class="text-[10px] font-bold text-stone-500 block mb-1">Svoris (kg)</label>
+              <input type="number" min="30" max="250" value="${p.weight}" data-action="set-bio-input" data-field="weight" class="w-full p-2 rounded-xl bg-bg border border-stone-200 text-xs font-bold" />
+            </div>
+            <div>
+              <label class="text-[10px] font-bold text-stone-500 block mb-1">Ūgis (cm)</label>
+              <input type="number" min="120" max="230" value="${p.height}" data-action="set-bio-input" data-field="height" class="w-full p-2 rounded-xl bg-bg border border-stone-200 text-xs font-bold" />
+            </div>
+          </div>
+          <div>
+            <label class="text-[10px] font-bold text-stone-500 block mb-1">Aktyvumo lygis</label>
+            <select data-action="set-bio-select" data-field="activity" class="w-full p-2 rounded-xl bg-bg border border-stone-200 text-xs font-semibold">
+              ${['sedentary', 'light', 'moderate', 'active', 'very_active'].map(lvl => `
+                <option value="${lvl}" ${p.activity === lvl ? 'selected' : ''}>${getActivityLabel(lvl)}</option>
+              `).join('')}
+            </select>
+          </div>
+          <div class="bg-orange-50/70 rounded-xl p-2.5 text-center text-xs">
+            Tavo norma: <strong class="text-coral">${dailyPreview.kcal} kcal</strong> • B: <strong>${dailyPreview.protein}g</strong> • A: <strong>${dailyPreview.carbs}g</strong> • R: <strong>${dailyPreview.fat}g</strong>
+          </div>
         </div>
       `;
     } else if (step === 2) {
@@ -802,8 +942,9 @@
         </div>
       `;
     } else if (step === 6) {
-      const targetKcal = p.goal === 'Numesti svorio' ? 2100 : p.goal === 'Priaugti raumenų' ? 2750 : 2400;
-      const targetProt = p.goal === 'Priaugti raumenų' ? 165 : 145;
+      const dt = calcDailyTargets(p);
+      const targetKcal = dt.kcal;
+      const targetProt = dt.protein;
       body = `
         <div class="text-center mb-6">
           <div class="w-16 h-16 rounded-full bg-orange-100 text-coral flex items-center justify-center text-3xl mx-auto mb-3">✨</div>
@@ -895,19 +1036,30 @@
           `).join('')}
         </div>
 
-        <div class="bg-white rounded-2xl p-4 shadow-sm border border-stone-100 mb-5">
-          <div class="flex justify-between text-xs font-semibold mb-1.5">
-            <span>Suvalgyta: ${eatenKcal} / ${totalKcal} kcal</span>
-            <span class="text-coral">${eatenProt} / ${totalProt}g baltymų</span>
-          </div>
-          <div class="h-2.5 bg-stone-100 rounded-full overflow-hidden">
-            <div class="h-full bg-coral rounded-full transition-all" style="width:${kcalPct}%"></div>
-          </div>
-          <div class="text-[11px] text-stone-400 mt-2 flex justify-between">
-            <span>✓ Automatiškai išsaugota</span>
-            <span>${ui.liveSource === 'supabase' ? '🟢 Live DB' : '⚡ 105 receptai'}</span>
-          </div>
-        </div>
+        ${(() => {
+          const dt = calcDailyTargets(userData.profile);
+          const pctTarget = Math.min(100, Math.round((eatenKcal / (dt.kcal || 1)) * 100));
+          return `
+            <div class="bg-white rounded-2xl p-4 shadow-sm border border-stone-100 mb-5">
+              <div class="flex justify-between text-xs font-semibold mb-1.5">
+                <span>Suvalgyta: ${eatenKcal} / <strong>${dt.kcal} kcal</strong> (norma)</span>
+                <span class="text-coral">${eatenProt} / ${dt.protein}g B</span>
+              </div>
+              <div class="h-2.5 bg-stone-100 rounded-full overflow-hidden mb-2">
+                <div class="h-full bg-coral rounded-full transition-all" style="width:${pctTarget}%"></div>
+              </div>
+              <div class="grid grid-cols-3 gap-1.5 text-center text-[10px] mb-2">
+                <div class="bg-bg rounded-lg py-1">Baltymai: <strong>${dt.protein}g</strong></div>
+                <div class="bg-bg rounded-lg py-1">Angliav.: <strong>${dt.carbs}g</strong></div>
+                <div class="bg-bg rounded-lg py-1">Riebalai: <strong>${dt.fat}g</strong></div>
+              </div>
+              <div class="text-[11px] text-stone-400 flex justify-between">
+                <span>Plane šiandien: ${totalKcal} kcal • B: ${totalProt}g</span>
+                <span>${ui.liveSource === 'supabase' ? '🟢 Live DB' : `⚡ ${DB.recipes.length} receptai`}</span>
+              </div>
+            </div>
+          `;
+        })()}
 
         <div class="space-y-4">
           ${metricsList.map(m => {
@@ -1207,7 +1359,14 @@
 
         <div class="bg-white rounded-2xl p-4 shadow-sm border border-stone-100 space-y-2.5 text-sm mb-4">
           <div class="text-xs font-bold uppercase tracking-wider text-stone-400 mb-1">Dabartinė išsaugota dieta</div>
-          <div class="flex justify-between py-1 border-b border-stone-100"><span class="text-stone-500">Tikslas</span><span class="font-bold">${p.goal}</span></div>
+          ${(() => {
+            const dt = calcDailyTargets(p);
+            return `
+              <div class="flex justify-between py-1 border-b border-stone-100"><span class="text-stone-500">Tikslas</span><span class="font-bold">${p.goal}</span></div>
+              <div class="flex justify-between py-1 border-b border-stone-100"><span class="text-stone-500">Duomenys</span><span class="font-bold">${p.gender === 'female' ? 'Moteris' : 'Vyras'}, ${p.age} m., ${p.weight} kg, ${p.height} cm</span></div>
+              <div class="flex justify-between py-1 border-b border-stone-100"><span class="text-stone-500">Dienos norma</span><span class="font-bold text-coral">${dt.kcal} kcal (B:${dt.protein} A:${dt.carbs} R:${dt.fat})</span></div>
+            `;
+          })()}
           <div class="flex justify-between py-1 border-b border-stone-100"><span class="text-stone-500">Savaitės biudžetas</span><span class="font-bold">${p.weeklyBudget} €</span></div>
           <div class="flex justify-between py-1 border-b border-stone-100"><span class="text-stone-500">Parduotuvės</span><span class="font-bold">${p.stores.map(id => getStoreById(id).name).join(', ')}</span></div>
           <div class="flex justify-between py-1 border-b border-stone-100"><span class="text-stone-500">Lojalumo kortelės</span><span class="font-bold">${p.hasLoyalty ? 'Taip' : 'Ne'}</span></div>
@@ -1454,10 +1613,25 @@
             }).join('')}
           </div>
 
-          <h3 class="font-bold text-sm mb-2">Gaminimo eiga</h3>
-          <ol class="space-y-2 text-sm text-stone-700 list-decimal pl-5 mb-6">
-            ${m.recipe.steps.map(st => `<li>${st}</li>`).join('')}
-          </ol>
+          ${(() => {
+            const mt = isPlan ? calcMealTargets(userData.profile, slot) : null;
+            const built = buildStepsWithWeights(m.recipe, m.items);
+            return `
+              ${mt ? `
+                <div class="bg-orange-50/70 border border-orange-200/70 rounded-2xl p-3 mb-4">
+                  <div class="text-[11px] font-bold text-coral mb-1">Rekomenduojama norma šiam patiekalui (${slot})</div>
+                  <div class="text-xs text-stone-700">~<strong>${mt.kcal} kcal</strong> • Baltymai: <strong>${mt.protein}g</strong> • Angliav.: <strong>${mt.carbs}g</strong> • Riebalai: <strong>${mt.fat}g</strong></div>
+                </div>
+              ` : ''}
+              <h3 class="font-bold text-sm mb-1">Gaminimo eiga (su tiksliais svoriais)</h3>
+              <div class="text-[11px] text-stone-500 bg-white border border-stone-100 rounded-xl p-2.5 mb-2.5">
+                <strong>Paruošk iš anksto:</strong> ${built.weightSummary}
+              </div>
+              <ol class="space-y-2 text-sm text-stone-700 list-decimal pl-5 mb-6">
+                ${built.steps.map(st => `<li>${st}</li>`).join('')}
+              </ol>
+            `;
+          })()}
         </div>
       </div>
     `;
@@ -1654,6 +1828,7 @@
         return;
       }
       ensureFamilyStruct(userData);
+    ensureBiometrics(userData);
       const fd = new FormData(e.target);
       const fName = (fd.get('familyName') || '').toString().trim() || 'Mūsų šeima';
       const code = generateFamilyCode();
@@ -1693,6 +1868,7 @@
         return;
       }
       ensureFamilyStruct(userData);
+    ensureBiometrics(userData);
       const fd = new FormData(e.target);
       const code = (fd.get('familyCode') || '').toString().trim().toUpperCase();
       if (!code) return;
@@ -1842,6 +2018,7 @@
       else userData.favorites.push(rid);
     }
     else if (action === 'set-goal') { userData.profile.goal = el.dataset.val; }
+    else if (action === 'set-bio') { userData.profile[el.dataset.field] = el.dataset.val; }
     else if (action === 'toggle-store') {
       const id = el.dataset.val;
       const idx = userData.profile.stores.indexOf(id);
@@ -2008,6 +2185,7 @@
     }
     else if (action === 'leave-family') {
       ensureFamilyStruct(userData);
+    ensureBiometrics(userData);
       const oldCode = userData.family.code;
       const myEmail = (ui.activeUserEmail || '').toLowerCase();
       userData.family = { enabled: false, code: null, name: '', myPortionSize: 1, members: [] };
@@ -2023,11 +2201,13 @@
     }
     else if (action === 'set-my-family-portion') {
       ensureFamilyStruct(userData);
+    ensureBiometrics(userData);
       userData.family.myPortionSize = Number(el.dataset.val);
       syncFamilyFromCloud(true, true);
     }
     else if (action === 'apply-family-dinners') {
       ensureFamilyStruct(userData);
+    ensureBiometrics(userData);
       const famEx = getFamilyExcluded(userData);
       const famPortions = getFamilyDinnerPortions(userData);
       const safeDinners = DB.recipes.filter(r => r.mealType === 'Vakarienė' && !r.ingredients.some(i => famEx.includes(i.productId)));
@@ -2058,6 +2238,7 @@
     const action = el.dataset.action;
     if (!action) return;
     if (action === 'set-budget' && userData) { userData.profile.weeklyBudget = Number(el.value); persistUserData(); render(); }
+    else if (action === 'set-bio-input' && userData) { userData.profile[el.dataset.field] = Number(el.value); persistUserData(); render(); }
     else if (action === 'swap-search') { ui.swapSearch = el.value; render(); }
     else if (action === 'recipe-search') { ui.recipeSearch = el.value; render(); }
     else if (action === 'set-ing-grams' && userData) {
@@ -2073,8 +2254,10 @@
     const action = el.dataset.action;
     if (!action || !userData) return;
     if (action === 'toggle-loyalty') { userData.profile.hasLoyalty = el.checked; persistUserData(); render(); }
+    else if (action === 'set-bio-select') { userData.profile[el.dataset.field] = el.value; persistUserData(); render(); }
     else if (action === 'toggle-family-mode') {
       ensureFamilyStruct(userData);
+    ensureBiometrics(userData);
       userData.family.enabled = el.checked;
       persistUserData();
       render();
