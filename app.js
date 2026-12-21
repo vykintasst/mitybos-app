@@ -4,6 +4,9 @@
   const DAYS = ['Pr', 'An', 'Tr', 'Kt', 'Pn', 'Št', 'Sk'];
 
   let DB = window.SEED_DATA;
+  if (DB && Array.isArray(DB.recipes)) {
+    DB.recipes.forEach(r => { r.image = getRecipeImage(r); });
+  }
 
   // ---------- USER STORAGE & AUTH ----------
   function getAllUsers() {
@@ -497,6 +500,66 @@
   }
 
   // ---------- HELPERS ----------
+
+  const MEAL_PHOTOS = {
+    Pusryčiai: [
+      'https://images.unsplash.com/photo-1517673132405-a56a62b1e602?auto=format&fit=crop&w=900&q=80',
+      'https://images.unsplash.com/photo-1525351484163-7529414344d8?auto=format&fit=crop&w=900&q=80',
+      'https://images.unsplash.com/photo-1488477181946-6428a0291777?auto=format&fit=crop&w=900&q=80',
+      'https://images.unsplash.com/photo-1504754524776-8f4f37790ca0?auto=format&fit=crop&w=900&q=80'
+    ],
+    Pietūs: [
+      'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=900&q=80',
+      'https://images.unsplash.com/photo-1621996346565-e3dbc646d9a9?auto=format&fit=crop&w=900&q=80',
+      'https://images.unsplash.com/photo-1626700051175-6818013e1d4f?auto=format&fit=crop&w=900&q=80',
+      'https://images.unsplash.com/photo-1540420773420-3366772f4999?auto=format&fit=crop&w=900&q=80'
+    ],
+    Vakarienė: [
+      'https://images.unsplash.com/photo-1467003909585-2f8a72700288?auto=format&fit=crop&w=900&q=80',
+      'https://images.unsplash.com/photo-1512058564366-18510be2db19?auto=format&fit=crop&w=900&q=80',
+      'https://images.unsplash.com/photo-1598515214211-89d3c73ae83b?auto=format&fit=crop&w=900&q=80',
+      'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=900&q=80'
+    ],
+    Užkandis: [
+      'https://images.unsplash.com/photo-1488477181946-6428a0291777?auto=format&fit=crop&w=900&q=80',
+      'https://images.unsplash.com/photo-1517673132405-a56a62b1e602?auto=format&fit=crop&w=900&q=80',
+      'https://images.unsplash.com/photo-1540420773420-3366772f4999?auto=format&fit=crop&w=900&q=80'
+    ]
+  };
+
+  function getRecipeImage(recipe) {
+    const title = (recipe.title || '').toLowerCase();
+    if (title.includes('aviž') || title.includes('koš') || title.includes('banan')) {
+      return 'https://images.unsplash.com/photo-1517673132405-a56a62b1e602?auto=format&fit=crop&w=900&q=80';
+    }
+    if (title.includes('kiaušin') || title.includes('omlet') || title.includes('avokad')) {
+      return 'https://images.unsplash.com/photo-1525351484163-7529414344d8?auto=format&fit=crop&w=900&q=80';
+    }
+    if (title.includes('jogurt') || title.includes('varšk') || title.includes('uog')) {
+      return 'https://images.unsplash.com/photo-1488477181946-6428a0291777?auto=format&fit=crop&w=900&q=80';
+    }
+    if (title.includes('lašiš') || title.includes('žuvi') || title.includes('menk')) {
+      return 'https://images.unsplash.com/photo-1467003909585-2f8a72700288?auto=format&fit=crop&w=900&q=80';
+    }
+    if (title.includes('makaron') || title.includes('bolon') || title.includes('pasta')) {
+      return 'https://images.unsplash.com/photo-1621996346565-e3dbc646d9a9?auto=format&fit=crop&w=900&q=80';
+    }
+    if (title.includes('tortil') || title.includes('kesadil') || title.includes('wrap')) {
+      return 'https://images.unsplash.com/photo-1626700051175-6818013e1d4f?auto=format&fit=crop&w=900&q=80';
+    }
+    if (title.includes('salot')) {
+      return 'https://images.unsplash.com/photo-1540420773420-3366772f4999?auto=format&fit=crop&w=900&q=80';
+    }
+    if (title.includes('gruzdintuv') || title.includes('vištien')) {
+      return 'https://images.unsplash.com/photo-1598515214211-89d3c73ae83b?auto=format&fit=crop&w=900&q=80';
+    }
+    const pool = MEAL_PHOTOS[recipe.mealType] || MEAL_PHOTOS.Pietūs;
+    const idNum = String(recipe.id || '').split('').reduce((a, c) => a + c.charCodeAt(0), 0);
+    return pool[idNum % pool.length];
+  }
+
+  const FALLBACK_IMG = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='800' height='400' viewBox='0 0 800 400'%3E%3Crect width='800' height='400' fill='%23f5f5f4'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='44' fill='%2378716c'%3E%F0%9F%8D%BD%EF%B8%8F%3C/text%3E%3C/svg%3E";
+
   function fmtEur(val) {
     return val.toFixed(2).replace('.', ',') + ' €';
   }
@@ -1068,7 +1131,7 @@
             return `
               <div class="bg-white rounded-2xl overflow-hidden shadow-sm border ${log === 'ate' ? 'border-emerald-300' : 'border-stone-100'}">
                 <div class="relative h-40 cursor-pointer" data-action="open-plan-recipe" data-slot="${m.slot}">
-                  <img src="${m.recipe.image}" alt="${m.recipe.title}" class="w-full h-full object-cover" />
+                  <img src="${m.recipe.image}" alt="${m.recipe.title}" class="w-full h-full object-cover" onerror="this.onerror=null;this.src='${FALLBACK_IMG}';" />
                   <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent"></div>
                   <div class="absolute top-3 left-3 flex gap-1.5">
                     <span class="px-2.5 py-1 rounded-full bg-white/95 text-ink text-xs font-bold">${m.slot}</span>
@@ -1153,7 +1216,7 @@
               <div data-action="open-browse-recipe" data-recipe="${r.id}" class="bg-white rounded-2xl overflow-hidden border border-stone-100 shadow-sm cursor-pointer flex flex-col justify-between">
                 <div>
                   <div class="relative h-28">
-                    <img src="${r.image}" alt="${r.title}" class="w-full h-full object-cover" loading="lazy" />
+                    <img src="${r.image}" alt="${r.title}" class="w-full h-full object-cover" loading="lazy" onerror="this.onerror=null;this.src='${FALLBACK_IMG}';" />
                     <span class="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-white/90 text-[10px] font-bold">${r.mealType}</span>
                     <button data-action="toggle-fav" data-recipe="${r.id}" class="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/50 text-white text-[11px] flex items-center justify-center">${isFav ? '❤️' : '🤍'}</button>
                   </div>
@@ -1517,7 +1580,7 @@
             <span class="text-xs font-bold uppercase text-coral">${isPlan ? `${DAYS[ui.activeDay]} • ${slot}` : m.recipe.mealType}</span>
             <button data-action="close-modals" class="w-8 h-8 rounded-full bg-white border border-stone-200 font-bold">✕</button>
           </div>
-          <img src="${m.recipe.image}" class="w-full h-44 object-cover rounded-2xl mb-4" />
+          <img src="${m.recipe.image}" class="w-full h-44 object-cover rounded-2xl mb-4" onerror="this.onerror=null;this.src='${FALLBACK_IMG}';" />
           <h2 class="text-xl font-extrabold mb-3">${m.recipe.title}</h2>
 
           ${isPlan ? `
@@ -1730,7 +1793,7 @@
           <div class="grid grid-cols-2 gap-3">
             ${list.map(r => `
               <button data-action="select-swap" data-slot="${slot}" data-recipe="${r.id}" class="bg-white rounded-2xl overflow-hidden border border-stone-100 text-left shadow-sm">
-                <img src="${r.image}" class="w-full h-24 object-cover" loading="lazy" />
+                <img src="${r.image}" class="w-full h-24 object-cover" loading="lazy" onerror="this.onerror=null;this.src='${FALLBACK_IMG}';" />
                 <div class="p-2.5">
                   <div class="text-xs font-bold leading-snug line-clamp-2 mb-1">${r.title}</div>
                   <div class="text-[11px] text-stone-400">⏱ ${r.prepTime} min. • ★ ${r.rating}</div>
@@ -1758,7 +1821,7 @@
           <div class="space-y-3">
             ${list.map(r => `
               <div class="bg-white rounded-2xl p-3 border border-stone-100 flex items-center gap-3">
-                <img src="${r.image}" class="w-16 h-16 rounded-xl object-cover" />
+                <img src="${r.image}" class="w-16 h-16 rounded-xl object-cover" onerror="this.onerror=null;this.src='${FALLBACK_IMG}';" />
                 <div class="flex-1">
                   <div class="text-xs font-bold text-coral">${r.mealType}</div>
                   <div class="text-sm font-bold leading-snug">${r.title}</div>
