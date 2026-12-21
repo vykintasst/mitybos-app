@@ -139,7 +139,7 @@
     return Number(userData.family.myPortionSize || 1);
   }
 
-  function buildDefaultWeekPlan(excludedIds = [], seedOffset = 0, familyDinnerExcluded = null, dinnerPortions = 1) {
+  function buildDefaultWeekPlan(excludedIds = [], seedOffset = 0, familyDinnerExcluded = null, dinnerPortions = null, profileObj = null) {
     const isAllowed = (r, exList) => !r.ingredients.some(i => exList.includes(i.productId));
     const byType = (type, exList) => {
       const filtered = DB.recipes.filter(r => r.mealType === type && isAllowed(r, exList));
@@ -152,11 +152,15 @@
 
     const week = {};
     for (let i = 0; i < 7; i++) {
+      const bRec = bList[(i + seedOffset) % bList.length];
+      const lRec = lList[(i + seedOffset) % lList.length];
+      const dRec = dList[(i + seedOffset) % dList.length];
+      const sRec = sList[(i + seedOffset) % sList.length];
       week[i] = {
-        Pusryčiai: { recipeId: bList[(i + seedOffset) % bList.length].id, portions: 1, customGrams: {}, swapped: {} },
-        Pietūs:    { recipeId: lList[(i + seedOffset) % lList.length].id, portions: 1, customGrams: {}, swapped: {} },
-        Vakarienė: { recipeId: dList[(i + seedOffset) % dList.length].id, portions: dinnerPortions, customGrams: {}, swapped: {} },
-        Užkandis:  { recipeId: sList[(i + seedOffset) % sList.length].id, portions: 1, customGrams: {}, swapped: {} }
+        Pusryčiai: { recipeId: bRec.id, portions: profileObj ? calcPersonalizedPortions(bRec, profileObj, 'Pusryčiai') : 1, customGrams: {}, swapped: {} },
+        Pietūs:    { recipeId: lRec.id, portions: profileObj ? calcPersonalizedPortions(lRec, profileObj, 'Pietūs') : 1, customGrams: {}, swapped: {} },
+        Vakarienė: { recipeId: dRec.id, portions: dinnerPortions !== null ? dinnerPortions : (profileObj ? calcPersonalizedPortions(dRec, profileObj, 'Vakarienė') : 1), customGrams: {}, swapped: {} },
+        Užkandis:  { recipeId: sRec.id, portions: profileObj ? calcPersonalizedPortions(sRec, profileObj, 'Užkandis') : 1, customGrams: {}, swapped: {} }
       };
     }
     return week;
@@ -555,7 +559,8 @@
     return pool[idNum % pool.length];
   }
 
-  const FALLBACK_IMG = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='800' height='400' viewBox='0 0 800 400'%3E%3Crect width='800' height='400' fill='%23f5f5f4'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='44' fill='%2378716c'%3E%F0%9F%8D%BD%EF%B8%8F%3C/text%3E%3C/svg%3E";
+  const FALLBACK_IMG = "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22800%22 height=%22400%22 viewBox=%220 0 800 400%22%3E%3Cdefs%3E%3ClinearGradient id=%22g%22 x1=%220%22 y1=%220%22 x2=%221%22 y2=%221%22%3E%3Cstop offset=%220%25%22 stop-color=%22%23fff7ed%22/%3E%3Cstop offset=%22100%25%22 stop-color=%22%23fed7aa%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width=%22800%22 height=%22400%22 fill=%22url(%23g)%22/%3E%3Ctext x=%2250%25%22 y=%2250%25%22 dominant-baseline=%22middle%22 text-anchor=%22middle%22 font-family=%22sans-serif%22 font-size=%2264%22%3E%F0%9F%8D%BD%EF%B8%8F%3C/text%3E%3C/svg%3E";
+  window.__MEAL_FALLBACK = FALLBACK_IMG;
 
   function fmtEur(val) {
     return val.toFixed(2).replace('.', ',') + ' €';
@@ -634,38 +639,54 @@
     return map[level] || 'Vidutinis (3–5 trenir./sav.)';
   }
 
-  // Mifflin-St Jeor TDEE + Macro targets
+  // Mifflin-St Jeor TDEE + Macro targets (with safe teen/underage adjustments)
   function calcDailyTargets(p) {
     const gender = p.gender || 'male';
-    const age = Number(p.age || 20);
-    const weight = Number(p.weight || 80);
-    const height = Number(p.height || 185);
+    const age = Math.max(10, Math.min(100, Number(p.age || 20)));
+    const weight = Math.max(25, Math.min(250, Number(p.weight || 80)));
+    const height = Math.max(110, Math.min(230, Number(p.height || 185)));
+    const isUnderage = age < 18;
     const bmr = gender === 'female'
       ? (10 * weight) + (6.25 * height) - (5 * age) - 161
       : (10 * weight) + (6.25 * height) - (5 * age) + 5;
     const tdee = bmr * getActivityMultiplier(p.activity);
 
     let targetKcal = tdee;
-    let protPerKg = 1.8;
-    let fatPct = 0.25;
+    let protPerKg = isUnderage ? 1.5 : 1.8;
+    let fatPct = isUnderage ? 0.28 : 0.25;
+
     if (p.goal === 'Numesti svorio') {
-      targetKcal = tdee - 450;
-      protPerKg = 2.0;
-      fatPct = 0.25;
+      // Underage users get a gentle, growth-safe deficit instead of aggressive cutting
+      targetKcal = isUnderage ? (tdee - 200) : (tdee - 450);
+      protPerKg = isUnderage ? 1.6 : 2.0;
+      fatPct = isUnderage ? 0.28 : 0.25;
     } else if (p.goal === 'Priaugti raumenų') {
-      targetKcal = tdee + 300;
-      protPerKg = 2.0;
-      fatPct = 0.25;
+      targetKcal = isUnderage ? (tdee + 250) : (tdee + 300);
+      protPerKg = isUnderage ? 1.7 : 2.0;
+      fatPct = isUnderage ? 0.27 : 0.25;
     } else {
       targetKcal = tdee;
-      protPerKg = 1.6;
+      protPerKg = isUnderage ? 1.4 : 1.6;
       fatPct = 0.28;
     }
-    targetKcal = Math.max(1200, Math.round(targetKcal));
+
+    const minFloor = isUnderage ? (gender === 'female' ? 1600 : 1800) : 1200;
+    targetKcal = Math.max(minFloor, Math.round(targetKcal));
     const protein = Math.round(weight * protPerKg);
     const fat = Math.round((targetKcal * fatPct) / 9);
-    const carbs = Math.max(50, Math.round((targetKcal - protein * 4 - fat * 9) / 4));
-    return { bmr: Math.round(bmr), tdee: Math.round(tdee), kcal: targetKcal, protein, carbs, fat };
+    const carbs = Math.max(80, Math.round((targetKcal - protein * 4 - fat * 9) / 4));
+    return { bmr: Math.round(bmr), tdee: Math.round(tdee), kcal: targetKcal, protein, carbs, fat, isUnderage };
+  }
+
+  function calcPersonalizedPortions(recipe, profile, slot) {
+    if (!recipe || !profile) return 1;
+    const onePortion = calcRecipeMetricsByObj(recipe, 1);
+    if (!onePortion || onePortion.kcal <= 0) return 1;
+    const target = calcMealTargets(profile, slot);
+    if (!target || target.kcal <= 0) return 1;
+    const raw = target.kcal / onePortion.kcal;
+    const rounded = Math.round(raw * 2) / 2; // nearest 0.5
+    return Math.max(0.5, Math.min(3.0, rounded));
   }
 
   function calcMealTargets(p, slot) {
@@ -888,7 +909,7 @@
           <div class="grid grid-cols-3 gap-2">
             <div>
               <label class="text-[10px] font-bold text-stone-500 block mb-1">Amžius</label>
-              <input type="number" min="12" max="100" value="${p.age}" data-action="set-bio-input" data-field="age" class="w-full p-2 rounded-xl bg-bg border border-stone-200 text-xs font-bold" />
+              <input type="number" min="10" max="100" value="${p.age}" data-action="set-bio-input" data-field="age" class="w-full p-2 rounded-xl bg-bg border border-stone-200 text-xs font-bold" />
             </div>
             <div>
               <label class="text-[10px] font-bold text-stone-500 block mb-1">Svoris (kg)</label>
@@ -909,6 +930,7 @@
           </div>
           <div class="bg-orange-50/70 rounded-xl p-2.5 text-center text-xs">
             Tavo norma: <strong class="text-coral">${dailyPreview.kcal} kcal</strong> • B: <strong>${dailyPreview.protein}g</strong> • A: <strong>${dailyPreview.carbs}g</strong> • R: <strong>${dailyPreview.fat}g</strong>
+            ${dailyPreview.isUnderage ? '<div class="text-[10px] text-emerald-700 font-semibold mt-1">✓ Pritaikyta nepilnamečiams (augimui saugus balansas)</div>' : ''}
           </div>
         </div>
       `;
@@ -1128,7 +1150,7 @@
             return `
               <div class="bg-white rounded-2xl overflow-hidden shadow-sm border ${log === 'ate' ? 'border-emerald-300' : 'border-stone-100'}">
                 <div class="relative h-40 cursor-pointer" data-action="open-plan-recipe" data-slot="${m.slot}">
-                  <img src="${m.recipe.image}" alt="${m.recipe.title}" class="w-full h-full object-cover" onerror="this.onerror=null;this.src='${FALLBACK_IMG}';" />
+                  <img src="${m.recipe.image}" alt="${m.recipe.title}" class="w-full h-full object-cover" onerror="this.onerror=null;this.src=window.__MEAL_FALLBACK;" />
                   <div class="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent"></div>
                   <div class="absolute top-3 left-3 flex gap-1.5">
                     <span class="px-2.5 py-1 rounded-full bg-white/95 text-ink text-xs font-bold">${m.slot}</span>
@@ -1213,7 +1235,7 @@
               <div data-action="open-browse-recipe" data-recipe="${r.id}" class="bg-white rounded-2xl overflow-hidden border border-stone-100 shadow-sm cursor-pointer flex flex-col justify-between">
                 <div>
                   <div class="relative h-28">
-                    <img src="${r.image}" alt="${r.title}" class="w-full h-full object-cover" loading="lazy" onerror="this.onerror=null;this.src='${FALLBACK_IMG}';" />
+                    <img src="${r.image}" alt="${r.title}" class="w-full h-full object-cover" loading="lazy" onerror="this.onerror=null;this.src=window.__MEAL_FALLBACK;" />
                     <span class="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-white/90 text-[10px] font-bold">${r.mealType}</span>
                     <button data-action="toggle-fav" data-recipe="${r.id}" class="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/50 text-white text-[11px] flex items-center justify-center">${isFav ? '❤️' : '🤍'}</button>
                   </div>
@@ -1433,6 +1455,40 @@
           <div class="flex justify-between py-1"><span class="text-stone-500">Nemėgstami</span><span class="font-bold text-right max-w-[60%]">${p.excluded.length ? p.excluded.map(id => DB.products[id]?.name || id).join(', ') : 'Nėra'}</span></div>
         </div>
 
+        <div class="bg-white rounded-2xl p-4 shadow-sm border border-stone-100 mb-4 space-y-3">
+          <div class="text-xs font-bold uppercase tracking-wider text-coral">⚖️ Tavo kūno duomenys ir porcijos</div>
+          <div class="grid grid-cols-2 gap-2">
+            <button data-action="set-bio" data-field="gender" data-val="male" class="py-2 rounded-xl text-xs font-bold border ${p.gender === 'male' ? 'bg-coral text-white border-coral' : 'bg-bg text-stone-600 border-stone-200'}">Vyras</button>
+            <button data-action="set-bio" data-field="gender" data-val="female" class="py-2 rounded-xl text-xs font-bold border ${p.gender === 'female' ? 'bg-coral text-white border-coral' : 'bg-bg text-stone-600 border-stone-200'}">Moteris</button>
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <div>
+              <label class="text-[10px] font-bold text-stone-500 block mb-1">Amžius</label>
+              <input type="number" min="10" max="100" value="${p.age}" data-action="set-bio-input" data-field="age" class="w-full p-2 rounded-xl bg-bg border border-stone-200 text-xs font-bold" />
+            </div>
+            <div>
+              <label class="text-[10px] font-bold text-stone-500 block mb-1">Svoris (kg)</label>
+              <input type="number" min="25" max="250" value="${p.weight}" data-action="set-bio-input" data-field="weight" class="w-full p-2 rounded-xl bg-bg border border-stone-200 text-xs font-bold" />
+            </div>
+            <div>
+              <label class="text-[10px] font-bold text-stone-500 block mb-1">Ūgis (cm)</label>
+              <input type="number" min="110" max="230" value="${p.height}" data-action="set-bio-input" data-field="height" class="w-full p-2 rounded-xl bg-bg border border-stone-200 text-xs font-bold" />
+            </div>
+          </div>
+          <div>
+            <label class="text-[10px] font-bold text-stone-500 block mb-1">Aktyvumo lygis</label>
+            <select data-action="set-bio-select" data-field="activity" class="w-full p-2 rounded-xl bg-bg border border-stone-200 text-xs font-semibold">
+              ${['sedentary', 'light', 'moderate', 'active', 'very_active'].map(lvl => `
+                <option value="${lvl}" ${p.activity === lvl ? 'selected' : ''}>${getActivityLabel(lvl)}</option>
+              `).join('')}
+            </select>
+          </div>
+          ${calcDailyTargets(p).isUnderage ? `<div class="text-[11px] text-emerald-700 bg-emerald-50 p-2 rounded-xl font-semibold">✓ Nepilnamečiams (iki 18 m.) taikomas augimui saugus kalorijų balansas.</div>` : ''}
+          <button data-action="personalize-all-portions" class="w-full py-2.5 rounded-xl bg-coral text-white text-xs font-bold shadow-sm">
+            ⚖️ Pritaikyti visos savaitės porcijas pagal mano duomenis
+          </button>
+        </div>
+
         <div class="grid grid-cols-2 gap-2.5 mb-5">
           <button data-action="save-diet-snapshot" class="py-3 rounded-2xl bg-emerald-600 text-white font-bold text-xs shadow-sm">
             💾 Išsaugoti į istoriją
@@ -1577,7 +1633,7 @@
             <span class="text-xs font-bold uppercase text-coral">${isPlan ? `${DAYS[ui.activeDay]} • ${slot}` : m.recipe.mealType}</span>
             <button data-action="close-modals" class="w-8 h-8 rounded-full bg-white border border-stone-200 font-bold">✕</button>
           </div>
-          <img src="${m.recipe.image}" class="w-full h-44 object-cover rounded-2xl mb-4" onerror="this.onerror=null;this.src='${FALLBACK_IMG}';" />
+          <img src="${m.recipe.image}" class="w-full h-44 object-cover rounded-2xl mb-4" onerror="this.onerror=null;this.src=window.__MEAL_FALLBACK;" />
           <h2 class="text-xl font-extrabold mb-3">${m.recipe.title}</h2>
 
           ${isPlan ? `
@@ -1790,7 +1846,7 @@
           <div class="grid grid-cols-2 gap-3">
             ${list.map(r => `
               <button data-action="select-swap" data-slot="${slot}" data-recipe="${r.id}" class="bg-white rounded-2xl overflow-hidden border border-stone-100 text-left shadow-sm">
-                <img src="${r.image}" class="w-full h-24 object-cover" loading="lazy" onerror="this.onerror=null;this.src='${FALLBACK_IMG}';" />
+                <img src="${r.image}" class="w-full h-24 object-cover" loading="lazy" onerror="this.onerror=null;this.src=window.__MEAL_FALLBACK;" />
                 <div class="p-2.5">
                   <div class="text-xs font-bold leading-snug line-clamp-2 mb-1">${r.title}</div>
                   <div class="text-[11px] text-stone-400">⏱ ${r.prepTime} min. • ★ ${r.rating}</div>
@@ -1818,7 +1874,7 @@
           <div class="space-y-3">
             ${list.map(r => `
               <div class="bg-white rounded-2xl p-3 border border-stone-100 flex items-center gap-3">
-                <img src="${r.image}" class="w-16 h-16 rounded-xl object-cover" onerror="this.onerror=null;this.src='${FALLBACK_IMG}';" />
+                <img src="${r.image}" class="w-16 h-16 rounded-xl object-cover" onerror="this.onerror=null;this.src=window.__MEAL_FALLBACK;" />
                 <div class="flex-1">
                   <div class="text-xs font-bold text-coral">${r.mealType}</div>
                   <div class="text-sm font-bold leading-snug">${r.title}</div>
@@ -2102,7 +2158,7 @@
     else if (action === 'next-step') { userData.onboardingStep = Math.min(6, userData.onboardingStep + 1); }
     else if (action === 'prev-step') { userData.onboardingStep = Math.max(1, userData.onboardingStep - 1); }
     else if (action === 'finish-onboarding') {
-      userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, 0);
+      userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, 0, null, null, userData.profile);
       userData.onboarded = true;
       saveDietSnapshot();
       showToast('Dieta išsaugota paskyroje!');
@@ -2153,7 +2209,8 @@
     else if (action === 'open-deal-recipes') { ui.activeDealRecipesModal = el.dataset.product; }
     else if (action === 'apply-deal-recipe') {
       const slot = el.dataset.mealtype;
-      const defPortions = (slot === 'Vakarienė' && userData.family && userData.family.enabled) ? getFamilyDinnerPortions(userData, ui.activeDay) : 1;
+      const dlRec = DB.recipes.find(r => r.id === el.dataset.recipe);
+      const defPortions = (slot === 'Vakarienė' && userData.family && userData.family.enabled) ? getFamilyDinnerPortions(userData, ui.activeDay) : calcPersonalizedPortions(dlRec, userData.profile, slot);
       userData.weekPlan[ui.activeDay][slot] = { recipeId: el.dataset.recipe, portions: defPortions, customGrams: {}, swapped: {} };
       if (slot === 'Vakarienė') pushFamilyDinnersToCloud();
       ui.activeDealRecipesModal = null;
@@ -2173,7 +2230,8 @@
       if (el.dataset.slot === 'Vakarienė') pushFamilyDinnersToCloud();
     }
     else if (action === 'select-swap') {
-      const defPortions = (el.dataset.slot === 'Vakarienė' && userData.family && userData.family.enabled) ? getFamilyDinnerPortions(userData) : 1;
+      const swRec = DB.recipes.find(r => r.id === el.dataset.recipe);
+      const defPortions = (el.dataset.slot === 'Vakarienė' && userData.family && userData.family.enabled) ? getFamilyDinnerPortions(userData, ui.activeDay) : calcPersonalizedPortions(swRec, userData.profile, el.dataset.slot);
       userData.weekPlan[ui.activeDay][el.dataset.slot] = { recipeId: el.dataset.recipe, portions: defPortions, customGrams: {}, swapped: {} };
       if (el.dataset.slot === 'Vakarienė') pushFamilyDinnersToCloud();
       ui.activeSwapModal = null;
@@ -2200,12 +2258,27 @@
       const offset = Math.floor(Math.random() * 20) + 1;
       const famEx = userData.family && userData.family.enabled ? getFamilyExcluded(userData) : null;
       const famPortions = getFamilyDinnerPortions(userData);
-      userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, offset, famEx, famPortions);
+      userData.weekPlan = buildDefaultWeekPlan(userData.profile.excluded, offset, famEx, (userData.family && userData.family.enabled) ? famPortions : null, userData.profile);
       if (userData.family && userData.family.enabled) pushFamilyDinnersToCloud();
       ui.activeTab = 'planas';
       showToast('Sugeneruotas naujas 7 dienų planas!');
     }
     else if (action === 'restart-onboarding') { userData.onboarded = false; userData.onboardingStep = 1; }
+    else if (action === 'personalize-all-portions') {
+      const famOn = Boolean(userData.family && userData.family.enabled);
+      for (let d = 0; d < 7; d++) {
+        for (const slot of ['Pusryčiai', 'Pietūs', 'Vakarienė', 'Užkandis']) {
+          if (!userData.weekPlan[d] || !userData.weekPlan[d][slot]) continue;
+          if (famOn && slot === 'Vakarienė') continue; // keep family dinner portions
+          const rec = DB.recipes.find(r => r.id === userData.weekPlan[d][slot].recipeId);
+          if (rec) {
+            userData.weekPlan[d][slot].portions = calcPersonalizedPortions(rec, userData.profile, slot);
+          }
+        }
+      }
+      ui.activeTab = 'planas';
+      showToast('Porcijos pritaikytos pagal tavo duomenis!');
+    }
     else if (action === 'reset-day') { userData.dayLogs = {}; showToast('Žymėjimai išvalyti'); }
     else if (action === 'toggle-my-dinner-skip') {
       const k = `${ui.activeDay}_Vakarienė_skip_dinner`;
