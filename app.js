@@ -502,161 +502,100 @@
 
   // ---------- HELPERS ----------
 
-  function makeFoodSvg(bg1, bg2, artSvg, badgeText) {
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="440" viewBox="0 0 800 440">
-      <defs>
-        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="${bg1}"/>
-          <stop offset="100%" stop-color="${bg2}"/>
-        </linearGradient>
-        <filter id="sh" x="-10%" y="-10%" width="120%" height="120%">
-          <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.14"/>
-        </filter>
-      </defs>
-      <rect width="800" height="440" fill="url(#bg)"/>
-      <circle cx="110" cy="70" r="90" fill="#ffffff" fill-opacity="0.14"/>
-      <circle cx="710" cy="380" r="120" fill="#ffffff" fill-opacity="0.12"/>
-      <g filter="url(#sh)">${artSvg}</g>
-      ${badgeText ? `<rect x="28" y="376" width="210" height="36" rx="18" fill="#1c1917" fill-opacity="0.45"/><text x="133" y="399" text-anchor="middle" font-family="system-ui,sans-serif" font-size="15" font-weight="700" fill="#ffffff">${badgeText}</text>` : ''}
-    </svg>`;
-    return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
+  const PHOTO_CACHE_KEY = 'mitybos_real_photos_v1';
+  const LOADING_IMG = "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22800%22 height=%22440%22 viewBox=%220 0 800 440%22%3E%3Crect width=%22800%22 height=%22440%22 fill=%22%23f5f5f4%22/%3E%3C/svg%3E";
+  window.__MEAL_FALLBACK = LOADING_IMG;
+
+  let REAL_PHOTO_POOLS = null;
+
+  function loadPhotoCache() {
+    try {
+      const raw = localStorage.getItem(PHOTO_CACHE_KEY);
+      if (raw) REAL_PHOTO_POOLS = JSON.parse(raw);
+    } catch {}
   }
 
-  const FOOD_ART = {
-    oatmeal: () => makeFoodSvg('#FEF3C7', '#FDE68A', `
-      <ellipse cx="400" cy="235" rx="175" ry="115" fill="#FFFFFF"/>
-      <ellipse cx="400" cy="230" rx="145" ry="90" fill="#E7D3B0"/>
-      <circle cx="345" cy="215" r="24" fill="#FEF08A" stroke="#EAB308" stroke-width="3"/>
-      <circle cx="385" cy="200" r="24" fill="#FEF08A" stroke="#EAB308" stroke-width="3"/>
-      <circle cx="425" cy="215" r="24" fill="#FEF08A" stroke="#EAB308" stroke-width="3"/>
-      <circle cx="360" cy="255" r="11" fill="#312E81"/>
-      <circle cx="390" cy="265" r="11" fill="#312E81"/>
-      <circle cx="445" cy="250" r="13" fill="#DC2626"/>
-      <circle cx="465" cy="230" r="10" fill="#312E81"/>
-      <ellipse cx="415" cy="252" rx="12" ry="7" fill="#92400E" transform="rotate(-20 415 252)"/>
-    `, 'Avižinė košė'),
-
-    eggs: () => makeFoodSvg('#FFEDD5', '#FED7AA', `
-      <ellipse cx="400" cy="235" rx="175" ry="115" fill="#FFFFFF"/>
-      <rect x="275" y="185" width="115" height="95" rx="16" fill="#D97706"/>
-      <rect x="285" y="195" width="95" height="75" rx="10" fill="#FDE68A"/>
-      <ellipse cx="332" cy="232" rx="34" ry="24" fill="#65A30D"/>
-      <circle cx="455" cy="215" r="46" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="3"/>
-      <circle cx="458" cy="215" r="20" fill="#F59E0B"/>
-      <circle cx="495" cy="265" r="34" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="3"/>
-      <circle cx="497" cy="265" r="15" fill="#F59E0B"/>
-      <circle cx="395" cy="275" r="14" fill="#EF4444"/>
-    `, 'Kiaušiniai ir skrebučiai'),
-
-    yogurt: () => makeFoodSvg('#FCE7F3', '#FBCFE8', `
-      <ellipse cx="400" cy="235" rx="165" ry="110" fill="#FFFFFF"/>
-      <ellipse cx="400" cy="230" rx="138" ry="86" fill="#FFFBEB"/>
-      <circle cx="350" cy="215" r="16" fill="#E11D48"/>
-      <circle cx="385" cy="200" r="14" fill="#4F46E5"/>
-      <circle cx="425" cy="208" r="16" fill="#E11D48"/>
-      <circle cx="455" cy="230" r="13" fill="#4F46E5"/>
-      <circle cx="365" cy="252" r="13" fill="#4F46E5"/>
-      <circle cx="410" cy="258" r="15" fill="#E11D48"/>
-      <path d="M320 235 Q400 205 480 235" stroke="#F59E0B" stroke-width="6" fill="none" stroke-linecap="round"/>
-    `, 'Jogurtas / Varškė'),
-
-    salmon: () => makeFoodSvg('#E0F2FE', '#BAE6FD', `
-      <ellipse cx="400" cy="235" rx="180" ry="115" fill="#FFFFFF"/>
-      <rect x="295" y="175" width="170" height="72" rx="22" fill="#FB7185" transform="rotate(-6 380 211)"/>
-      <path d="M315 182 L335 242 M355 178 L375 238 M395 175 L415 235 M435 172 L455 232" stroke="#FFE4E6" stroke-width="4" opacity="0.8"/>
-      <circle cx="485" cy="215" r="24" fill="#FDE047" stroke="#EAB308" stroke-width="4"/>
-      <ellipse cx="355" cy="275" rx="34" ry="20" fill="#FBBF24"/>
-      <ellipse cx="425" cy="280" rx="30" ry="18" fill="#F59E0B"/>
-      <circle cx="480" cy="268" r="22" fill="#16A34A"/>
-    `, 'Žuvies patiekalas'),
-
-    chicken: () => makeFoodSvg('#FEF3C7', '#FED7AA', `
-      <ellipse cx="400" cy="235" rx="180" ry="115" fill="#FFFFFF"/>
-      <ellipse cx="345" cy="215" rx="78" ry="44" fill="#D97706" transform="rotate(-10 345 215)"/>
-      <path d="M300 205 L385 190 M308 225 L392 210" stroke="#92400E" stroke-width="5" stroke-linecap="round"/>
-      <ellipse cx="465" cy="205" rx="52" ry="38" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="2"/>
-      <circle cx="445" cy="268" r="26" fill="#15803D"/>
-      <circle cx="478" cy="260" r="22" fill="#16A34A"/>
-      <circle cx="418" cy="278" r="20" fill="#22C55E"/>
-    `, 'Vištiena / Kalakutiena'),
-
-    pasta: () => makeFoodSvg('#FEE2E2', '#FECACA', `
-      <ellipse cx="400" cy="235" rx="175" ry="115" fill="#FFFFFF"/>
-      <ellipse cx="400" cy="232" rx="135" ry="82" fill="#FDE047"/>
-      <path d="M290 220 Q350 180 410 220 T510 220 M295 245 Q355 205 415 245 T505 245" stroke="#EAB308" stroke-width="8" fill="none" stroke-linecap="round"/>
-      <ellipse cx="400" cy="230" rx="85" ry="48" fill="#DC2626"/>
-      <circle cx="375" cy="222" r="12" fill="#7F1D1D"/>
-      <circle cx="425" cy="236" r="12" fill="#7F1D1D"/>
-      <ellipse cx="400" cy="212" rx="14" ry="8" fill="#16A34A" transform="rotate(-25 400 212)"/>
-    `, 'Makaronai'),
-
-    wrap: () => makeFoodSvg('#ECFCCB', '#D9F99D', `
-      <ellipse cx="400" cy="235" rx="175" ry="115" fill="#FFFFFF"/>
-      <rect x="285" y="185" width="230" height="92" rx="44" fill="#FDE68A" stroke="#D97706" stroke-width="4" transform="rotate(-8 400 231)"/>
-      <circle cx="315" cy="238" r="26" fill="#16A34A"/>
-      <circle cx="335" cy="225" r="18" fill="#EF4444"/>
-      <circle cx="350" cy="245" r="16" fill="#D97706"/>
-    `, 'Tortilija / Sumuštinis'),
-
-    salad: () => makeFoodSvg('#DCFCE7', '#BBF7D0', `
-      <ellipse cx="400" cy="235" rx="175" ry="115" fill="#FFFFFF"/>
-      <circle cx="350" cy="220" r="45" fill="#22C55E"/>
-      <circle cx="435" cy="215" r="48" fill="#16A34A"/>
-      <circle cx="395" cy="255" r="46" fill="#4ADE80"/>
-      <circle cx="360" cy="210" r="16" fill="#EF4444"/>
-      <circle cx="445" cy="235" r="16" fill="#EF4444"/>
-      <circle cx="405" cy="200" r="15" fill="#FACC15"/>
-      <rect x="385" y="232" width="24" height="24" rx="4" fill="#F8FAFC"/>
-      <rect x="425" y="195" width="22" height="22" rx="4" fill="#F8FAFC"/>
-    `, 'Šviežios salotos'),
-
-    meat: () => makeFoodSvg('#FDE68A', '#FCA5A5', `
-      <ellipse cx="400" cy="235" rx="180" ry="115" fill="#FFFFFF"/>
-      <ellipse cx="360" cy="220" rx="85" ry="52" fill="#991B1B" transform="rotate(-8 360 220)"/>
-      <path d="M310 212 L405 198 M315 232 L410 218" stroke="#450A0A" stroke-width="5" stroke-linecap="round"/>
-      <ellipse cx="470" cy="235" rx="44" ry="28" fill="#F59E0B"/>
-      <circle cx="455" cy="272" r="20" fill="#16A34A"/>
-    `, 'Mėsos patiekalas'),
-
-    soup: () => makeFoodSvg('#FFEDD5', '#FDBA74', `
-      <ellipse cx="400" cy="240" rx="165" ry="108" fill="#FFFFFF"/>
-      <ellipse cx="400" cy="236" rx="135" ry="84" fill="#EA580C"/>
-      <ellipse cx="400" cy="236" rx="95" ry="55" fill="#F97316" opacity="0.7"/>
-      <circle cx="375" cy="225" r="12" fill="#FEF08A"/>
-      <circle cx="425" cy="245" r="10" fill="#16A34A"/>
-      <circle cx="405" cy="215" r="9" fill="#FFFFFF"/>
-    `, 'Sriuba / Troškinys'),
-
-    bowl: () => makeFoodSvg('#E0E7FF', '#C7D2FE', `
-      <ellipse cx="400" cy="235" rx="175" ry="115" fill="#FFFFFF"/>
-      <ellipse cx="400" cy="232" rx="140" ry="86" fill="#F5F5F4"/>
-      <ellipse cx="350" cy="225" rx="46" ry="34" fill="#B45309"/>
-      <ellipse cx="445" cy="215" rx="44" ry="30" fill="#16A34A"/>
-      <ellipse cx="430" cy="262" rx="48" ry="26" fill="#F59E0B"/>
-      <circle cx="365" cy="268" r="16" fill="#EF4444"/>
-    `, 'Subalansuotas dubuo')
-  };
+  function pickPhotoFromPool(poolName, recipeId) {
+    if (!REAL_PHOTO_POOLS) return LOADING_IMG;
+    const pool = (REAL_PHOTO_POOLS[poolName] && REAL_PHOTO_POOLS[poolName].length)
+      ? REAL_PHOTO_POOLS[poolName]
+      : (REAL_PHOTO_POOLS.chicken || REAL_PHOTO_POOLS.breakfast || []);
+    if (!pool.length) return LOADING_IMG;
+    const hash = String(recipeId || '').split('').reduce((a, c) => ((a * 31) + c.charCodeAt(0)) >>> 0, 0);
+    return pool[hash % pool.length];
+  }
 
   function getRecipeImage(recipe) {
     const t = (recipe.title || '').toLowerCase();
-    if (t.includes('aviž') || t.includes('koš') || t.includes('banan') || t.includes('blyn')) return FOOD_ART.oatmeal();
-    if (t.includes('kiaušin') || t.includes('omlet') || t.includes('avokad') || t.includes('skrebu')) return FOOD_ART.eggs();
-    if (t.includes('jogurt') || t.includes('varšk') || t.includes('uog') || t.includes('glotnut') || t.includes('kokteil')) return FOOD_ART.yogurt();
-    if (t.includes('lašiš') || t.includes('žuvi') || t.includes('menk') || t.includes('tun')) return FOOD_ART.salmon();
-    if (t.includes('makaron') || t.includes('bolon') || t.includes('pasta') || t.includes('spage')) return FOOD_ART.pasta();
-    if (t.includes('tortil') || t.includes('kesadil') || t.includes('sumušt') || t.includes('wrap')) return FOOD_ART.wrap();
-    if (t.includes('salot')) return FOOD_ART.salad();
-    if (t.includes('sriub') || t.includes('troškin') || t.includes('karis')) return FOOD_ART.soup();
-    if (t.includes('vištien') || t.includes('kalakut') || t.includes('gruzdintuv')) return FOOD_ART.chicken();
-    if (t.includes('jautien') || t.includes('kiaulien') || t.includes('farš') || t.includes('kotlet')) return FOOD_ART.meat();
-    if (recipe.mealType === 'Pusryčiai') return FOOD_ART.oatmeal();
-    if (recipe.mealType === 'Užkandis') return FOOD_ART.yogurt();
-    if (recipe.mealType === 'Vakarienė') return FOOD_ART.chicken();
-    return FOOD_ART.bowl();
+    let poolName = 'chicken';
+    if (t.includes('salot')) poolName = 'salad';
+    else if (t.includes('sriub') || t.includes('troškin')) poolName = 'soup';
+    else if (t.includes('lašiš') || t.includes('žuvi') || t.includes('menk') || t.includes('tun')) poolName = 'seafood';
+    else if (t.includes('makaron') || t.includes('bolon') || t.includes('pasta') || t.includes('spage')) poolName = 'pasta';
+    else if (t.includes('jautien') || t.includes('farš') || t.includes('kotlet')) poolName = 'beef';
+    else if (t.includes('kiaulien')) poolName = 'pork';
+    else if (t.includes('vištien') || t.includes('kalakut') || t.includes('gruzdintuv')) poolName = 'chicken';
+    else if (t.includes('aviž') || t.includes('koš') || t.includes('kiaušin') || t.includes('omlet') || t.includes('blyn') || t.includes('avokad') || t.includes('skrebu')) poolName = 'breakfast';
+    else if (t.includes('jogurt') || t.includes('varšk') || t.includes('uog') || t.includes('banan') || t.includes('glotnut')) poolName = 'dessert';
+    else if (t.includes('tortil') || t.includes('kesadil') || t.includes('sumušt') || t.includes('wrap')) poolName = 'chicken';
+    else if (recipe.mealType === 'Pusryčiai') poolName = 'breakfast';
+    else if (recipe.mealType === 'Užkandis') poolName = 'dessert';
+    else if (recipe.mealType === 'Vakarienė') poolName = 'beef';
+    else poolName = 'vegetarian';
+
+    return pickPhotoFromPool(poolName, recipe.id);
   }
 
-  const FALLBACK_IMG = FOOD_ART.bowl();
-  window.__MEAL_FALLBACK = FALLBACK_IMG;
+  function applyRealPhotosToRecipes() {
+    if (!DB || !Array.isArray(DB.recipes) || !REAL_PHOTO_POOLS) return;
+    DB.recipes.forEach(r => {
+      r.image = getRecipeImage(r);
+    });
+  }
+
+  async function hydrateRealMealPhotos() {
+    loadPhotoCache();
+    if (REAL_PHOTO_POOLS && Object.keys(REAL_PHOTO_POOLS).length > 0) {
+      applyRealPhotosToRecipes();
+      render();
+      return;
+    }
+
+    const endpoints = {
+      breakfast: 'https://www.themealdb.com/api/json/v1/1/filter.php?c=Breakfast',
+      chicken:   'https://www.themealdb.com/api/json/v1/1/filter.php?c=Chicken',
+      beef:      'https://www.themealdb.com/api/json/v1/1/filter.php?c=Beef',
+      pork:      'https://www.themealdb.com/api/json/v1/1/filter.php?c=Pork',
+      seafood:   'https://www.themealdb.com/api/json/v1/1/filter.php?c=Seafood',
+      pasta:     'https://www.themealdb.com/api/json/v1/1/filter.php?c=Pasta',
+      vegetarian:'https://www.themealdb.com/api/json/v1/1/filter.php?c=Vegetarian',
+      dessert:   'https://www.themealdb.com/api/json/v1/1/filter.php?c=Dessert',
+      salad:     'https://www.themealdb.com/api/json/v1/1/search.php?s=salad',
+      soup:      'https://www.themealdb.com/api/json/v1/1/search.php?s=soup'
+    };
+
+    try {
+      const pools = {};
+      await Promise.all(Object.entries(endpoints).map(async ([key, url]) => {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) return;
+          const json = await res.json();
+          const thumbs = (json.meals || []).map(m => m.strMealThumb).filter(Boolean);
+          if (thumbs.length) pools[key] = thumbs;
+        } catch {}
+      }));
+
+      if (Object.keys(pools).length > 0) {
+        REAL_PHOTO_POOLS = pools;
+        try { localStorage.setItem(PHOTO_CACHE_KEY, JSON.stringify(pools)); } catch {}
+        applyRealPhotosToRecipes();
+        render();
+      }
+    } catch (e) {
+      console.warn('Real meal photos fetch failed:', e);
+    }
+  }
 
   function fmtEur(val) {
     return val.toFixed(2).replace('.', ',') + ' €';
@@ -2494,11 +2433,13 @@
     else if (action === 'toggle-cart-item') { userData.checkedItems[el.dataset.val] = el.checked; persistUserData(); render(); }
   });
 
-  if (DB && Array.isArray(DB.recipes)) {
-    DB.recipes.forEach(r => { r.image = getRecipeImage(r); });
+  loadPhotoCache();
+  if (REAL_PHOTO_POOLS) {
+    applyRealPhotosToRecipes();
   }
   loadCurrentUser();
   render();
+  hydrateRealMealPhotos();
   if (ui.activeUserEmail) { syncCloudUserData('load').then(() => syncFamilyFromCloud(false, true)); }
   trySyncSupabasePrices();
 })();
